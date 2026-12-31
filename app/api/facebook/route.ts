@@ -43,6 +43,17 @@ export async function POST(req: Request) {
       );
     }
 
+    const dotCount = (token.match(/\./g) || []).length;
+    if (dotCount >= 2 || token.startsWith("eyJ")) {
+      return NextResponse.json(
+        {
+          error: `Received a JWT instead of a Meta access token (prefix: ${token.slice(0, 4)}, dots: ${dotCount}). Use standalone Meta OAuth by setting FACEBOOK_APP_ID, FACEBOOK_APP_SECRET, and FACEBOOK_REDIRECT_URI in Vercel.`,
+          reconnectRequired: true,
+        },
+        { status: 400 },
+      );
+    }
+
     // Fetch Facebook ad accounts using the fresh OAuth token.
     const res = await fetch(
       "https://graph.facebook.com/v18.0/me/adaccounts?fields=id,name",

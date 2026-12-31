@@ -194,10 +194,21 @@ export async function storeFacebookIntegration(
   rawToken: string,
   expiresAt: number | null,
 ): Promise<FbSaveResult> {
+  const cleanToken = normalizeFacebookToken(rawToken);
+  const dotCount = (cleanToken.match(/\./g) || []).length;
+
+  if (!cleanToken || dotCount >= 2 || cleanToken.startsWith("eyJ")) {
+    return {
+      success: false,
+      error: `Invalid Meta access token format (length: ${cleanToken.length}, dots: ${dotCount}, prefix: ${cleanToken.slice(0, 4)}). Verify FACEBOOK_APP_ID and FACEBOOK_APP_SECRET in Vercel and redeploy.`,
+      status: 400,
+    };
+  }
+
   const res = await fetch(
-    "https://graph.facebook.com/v18.0/me/adaccounts?fields=id,name&limit=100",
+    `https://graph.facebook.com/v18.0/me/adaccounts?fields=id,name&limit=100`,
     {
-      headers: { Authorization: `Bearer ${rawToken}` },
+      headers: { Authorization: `Bearer ${cleanToken}` },
       cache: "no-store",
       signal: AbortSignal.timeout(20_000),
     },
@@ -227,7 +238,7 @@ export async function storeFacebookIntegration(
     {
       user_id: userId,
       provider: "facebook",
-      access_token: encryptToken(rawToken),
+      access_token: encryptToken(cleanToken),
       expires_at: expiresAt,
       customer_id: adAccountId,
       connected: true,

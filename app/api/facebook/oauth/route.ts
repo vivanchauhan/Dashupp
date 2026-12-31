@@ -16,7 +16,10 @@ export async function GET(req: Request) {
 
   if (!appId) {
     const target = new URL("/dashboard/integrations", appUrl);
-    target.searchParams.set("fb_fallback", "1");
+    target.searchParams.set(
+      "error",
+      "FACEBOOK_APP_ID is not set in your server environment variables. Add FACEBOOK_APP_ID, FACEBOOK_APP_SECRET, and FACEBOOK_REDIRECT_URI in Vercel and redeploy.",
+    );
     return NextResponse.redirect(target);
   }
 
