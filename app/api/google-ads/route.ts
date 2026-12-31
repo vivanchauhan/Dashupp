@@ -33,7 +33,7 @@ function buildDateRanges(dateRange?: string): {
   current: DateRange;
   previous: DateRange;
 } {
-  const days = dateRange === "30d" ? 30 : 7;
+  const days = dateRange === "90d" ? 90 : dateRange === "30d" ? 30 : 7;
 
   const until = new Date();
   const since = new Date();
@@ -97,7 +97,13 @@ export async function POST(req: Request) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const rangeKey = body?.dateRange === "30d" ? "30d" : "7d";
+    const rangeKey =
+      body?.dateRange === "30d" ||
+      body?.dateRange === "90d" ||
+      body?.dateRange === "max"
+        ? body.dateRange
+        : "7d";
+    const isMax = rangeKey === "max";
     const forceRefresh = Boolean(body?.forceRefresh);
 
     if (!forceRefresh) {
@@ -138,7 +144,10 @@ export async function POST(req: Request) {
       );
     }
 
-    const fetchRows = async (range: DateRange): Promise<GoogleRow[]> => {
+    const fetchRows = async (range: DateRange | null): Promise<GoogleRow[]> => {
+      const whereClause = range
+        ? `WHERE segments.date BETWEEN '${range.since}' AND '${range.until}'`
+        : "";
       const res = await fetch(
         `https://googleads.googleapis.com/v18/customers/${integration.customerId}/googleAds:search`,
         {
@@ -162,7 +171,7 @@ export async function POST(req: Request) {
                 metrics.conversions,
                 metrics.conversions_value
               FROM campaign
-              WHERE segments.date BETWEEN '${range.since}' AND '${range.until}'
+              ${whereClause}
             `,
           }),
           cache: "no-store",
@@ -181,19 +190,27 @@ export async function POST(req: Request) {
     };
 
     const [currentRows, prevRows] = await Promise.all([
-      fetchRows(timeRange),
-      fetchRows(prevRange),
+      fetchRows(isMax ? null : timeRange),
+      isMax ? Promise.resolve([] as GoogleRow[]) : fetchRows(prevRange),
     ]);
 
     const currentTotals = getTotals(currentRows);
     const prevTotals = getTotals(prevRows);
 
-    const changes = {
-      spend: getChange(currentTotals.spend, prevTotals.spend),
-      clicks: getChange(currentTotals.clicks, prevTotals.clicks),
-      impressions: getChange(currentTotals.impressions, prevTotals.impressions),
-      conversions: getChange(currentTotals.conversions, prevTotals.conversions),
-    };
+    const changes = isMax
+      ? {}
+      : {
+          spend: getChange(currentTotals.spend, prevTotals.spend),
+          clicks: getChange(currentTotals.clicks, prevTotals.clicks),
+          impressions: getChange(
+            currentTotals.impressions,
+            prevTotals.impressions,
+          ),
+          conversions: getChange(
+            currentTotals.conversions,
+            prevTotals.conversions,
+          ),
+        };
 
     // Aggregate segmented rows by campaign ID
     const campaignMap = new Map<string, Campaign>();

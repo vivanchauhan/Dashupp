@@ -94,8 +94,12 @@ export async function POST(req: Request) {
     }
 
     const { dateRange, forceRefresh } = await req.json();
-    const rangeKey = dateRange === "30d" ? "30d" : "7d";
-    const days = rangeKey === "30d" ? 30 : 7;
+    const rangeKey =
+      dateRange === "30d" || dateRange === "90d" || dateRange === "max"
+        ? dateRange
+        : "7d";
+    const isMax = rangeKey === "max";
+    const days = rangeKey === "90d" ? 90 : rangeKey === "30d" ? 30 : 7;
 
     if (!forceRefresh) {
       const cached = await getCachedAdsPayload<Record<string, unknown>>(
@@ -182,15 +186,16 @@ export async function POST(req: Request) {
       ? adAccountId
       : `act_${adAccountId}`;
 
-    const fetchCampaigns = async (range: typeof timeRange) => {
+    const fetchCampaigns = async (range: typeof timeRange | null) => {
       const url = new URL(
         `https://graph.facebook.com/v18.0/${accountId}/campaigns`,
       );
+      const insightSelector = range
+        ? `insights.time_range(${JSON.stringify(range)})`
+        : "insights.date_preset(maximum)";
       url.searchParams.set(
         "fields",
-        `id,name,status,insights.time_range(${JSON.stringify(
-          range,
-        )}){spend,clicks,impressions,actions,action_values}`,
+        `id,name,status,${insightSelector}{spend,clicks,impressions,actions,action_values}`,
       );
       url.searchParams.set("limit", "500");
 
@@ -213,12 +218,16 @@ export async function POST(req: Request) {
     };
 
     const fetchDailyInsights = async (
-      range: typeof timeRange,
+      range: typeof timeRange | null,
     ): Promise<TimeSeriesPoint[]> => {
       const url = new URL(
         `https://graph.facebook.com/v18.0/${accountId}/insights`,
       );
-      url.searchParams.set("time_range", JSON.stringify(range));
+      if (range) {
+        url.searchParams.set("time_range", JSON.stringify(range));
+      } else {
+        url.searchParams.set("date_preset", "maximum");
+      }
       url.searchParams.set("time_increment", "1");
       url.searchParams.set(
         "fields",
@@ -253,20 +262,28 @@ export async function POST(req: Request) {
     };
 
     const [currentRows, prevRows, timeSeries] = await Promise.all([
-      fetchCampaigns(timeRange),
-      fetchCampaigns(prevRange),
-      fetchDailyInsights(timeRange),
+      fetchCampaigns(isMax ? null : timeRange),
+      isMax ? Promise.resolve([] as FbCampaignRow[]) : fetchCampaigns(prevRange),
+      fetchDailyInsights(isMax ? null : timeRange),
     ]);
 
     const currentTotals = getTotals(currentRows);
     const prevTotals = getTotals(prevRows);
 
-    const changes = {
-      spend: getChange(currentTotals.spend, prevTotals.spend),
-      clicks: getChange(currentTotals.clicks, prevTotals.clicks),
-      impressions: getChange(currentTotals.impressions, prevTotals.impressions),
-      conversions: getChange(currentTotals.conversions, prevTotals.conversions),
-    };
+    const changes = isMax
+      ? {}
+      : {
+          spend: getChange(currentTotals.spend, prevTotals.spend),
+          clicks: getChange(currentTotals.clicks, prevTotals.clicks),
+          impressions: getChange(
+            currentTotals.impressions,
+            prevTotals.impressions,
+          ),
+          conversions: getChange(
+            currentTotals.conversions,
+            prevTotals.conversions,
+          ),
+        };
 
     const campaigns = currentRows.map((c) => {
       const insight = c.insights?.data?.[0];

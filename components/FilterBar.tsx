@@ -21,6 +21,8 @@ export default function FilterBar({
       >
         <option value="7d">Last 7 days</option>
         <option value="30d">Last 30 days</option>
+        <option value="90d">Last 90 days</option>
+        <option value="max">All time</option>
       </select>
 
       {/* PLATFORM FILTER */}
