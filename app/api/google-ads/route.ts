@@ -148,9 +148,10 @@ export async function POST(req: Request) {
     const customerId = integration.customerId.trim();
     const apiVersion = process.env.GOOGLE_ADS_API_VERSION || "v26";
     const fetchRows = async (range: DateRange | null): Promise<GoogleRow[]> => {
+      const today = new Date().toISOString().split("T")[0];
       const whereClause = range
         ? `WHERE segments.date BETWEEN '${range.since}' AND '${range.until}'`
-        : "";
+        : `WHERE segments.date BETWEEN '2015-01-01' AND '${today}'`;
       const res = await fetch(
         `https://googleads.googleapis.com/${apiVersion}/customers/${customerId}/googleAds:search`,
         {
