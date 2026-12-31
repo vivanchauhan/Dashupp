@@ -37,6 +37,8 @@ export default function SettingsContent() {
     DEFAULT_ALERT_RULES.spendSpikePct,
   );
   const [minRoas, setMinRoas] = useState(DEFAULT_ALERT_RULES.minRoas);
+  const [alertEmail, setAlertEmail] = useState("");
+  const [slackWebhookUrl, setSlackWebhookUrl] = useState("");
 
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
@@ -44,6 +46,7 @@ export default function SettingsContent() {
 
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const loadSettings = async () => {
@@ -69,7 +72,9 @@ export default function SettingsContent() {
             .single(),
           supabase
             .from("alert_rules")
-            .select("monthly_budget, spend_spike_pct, min_roas")
+            .select(
+              "monthly_budget, spend_spike_pct, min_roas, alert_email, slack_webhook_url",
+            )
             .eq("user_id", user.id)
             .single(),
           supabase
@@ -88,6 +93,8 @@ export default function SettingsContent() {
         setMonthlyBudget(Number(rules.monthly_budget ?? 50000));
         setSpendSpikePct(Number(rules.spend_spike_pct ?? 30));
         setMinRoas(Number(rules.min_roas ?? 1.5));
+        setAlertEmail(rules.alert_email ?? "");
+        setSlackWebhookUrl(rules.slack_webhook_url ?? "");
       }
 
       if (ws) {
@@ -104,6 +111,7 @@ export default function SettingsContent() {
   const handleSave = async () => {
     setSaving(true);
     setSavedMsg(null);
+    setErrorMsg(null);
 
     localStorage.setItem("dashupp_currency", currency);
     localStorage.setItem("dashupp_timezone", timezone);
@@ -112,7 +120,7 @@ export default function SettingsContent() {
     const user = data.user;
 
     if (user) {
-      await Promise.all([
+      const [settingsRes, rulesRes] = await Promise.all([
         supabase.from("user_settings").upsert(
           {
             user_id: user.id,
@@ -128,11 +136,23 @@ export default function SettingsContent() {
             monthly_budget: monthlyBudget,
             spend_spike_pct: spendSpikePct,
             min_roas: minRoas,
+            alert_email: alertEmail.trim() || null,
+            slack_webhook_url: slackWebhookUrl.trim() || null,
             updated_at: new Date().toISOString(),
           },
           { onConflict: "user_id" },
         ),
       ]);
+
+      if (settingsRes.error || rulesRes.error) {
+        setErrorMsg(
+          settingsRes.error?.message ||
+            rulesRes.error?.message ||
+            "Failed to save settings.",
+        );
+        setSaving(false);
+        return;
+      }
     }
 
     setSaving(false);
@@ -305,6 +325,37 @@ export default function SettingsContent() {
               className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm"
             />
           </div>
+
+          <div className="flex flex-col gap-1 sm:col-span-2">
+            <label htmlFor="alert-email-input" className="text-xs text-gray-400">
+              Alert Email (for daily cron alerts)
+            </label>
+            <input
+              id="alert-email-input"
+              type="email"
+              value={alertEmail}
+              onChange={(e) => setAlertEmail(e.target.value)}
+              placeholder="you@company.com"
+              className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1 sm:col-span-2">
+            <label
+              htmlFor="slack-webhook-input"
+              className="text-xs text-gray-400"
+            >
+              Slack Webhook URL (optional)
+            </label>
+            <input
+              id="slack-webhook-input"
+              type="url"
+              value={slackWebhookUrl}
+              onChange={(e) => setSlackWebhookUrl(e.target.value)}
+              placeholder="https://hooks.slack.com/services/..."
+              className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm"
+            />
+          </div>
         </div>
 
         <div className="flex items-center gap-3 pt-2">
@@ -316,6 +367,7 @@ export default function SettingsContent() {
             {saving ? "Saving..." : "Save Preferences"}
           </button>
           {savedMsg && <span className="text-sm text-green-500">{savedMsg}</span>}
+          {errorMsg && <span className="text-sm text-red-500">{errorMsg}</span>}
         </div>
       </div>
     </div>

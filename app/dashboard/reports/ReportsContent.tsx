@@ -20,6 +20,7 @@ export default function ReportsContent() {
   const [search, setSearch] = useState("");
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [currency, setCurrency] = useState("INR");
 
   useEffect(() => {
@@ -27,6 +28,7 @@ export default function ReportsContent() {
 
     const loadReports = async () => {
       setLoading(true);
+      setErrorMsg(null);
       const { data } = await supabase.auth.getUser();
       const user = data.user;
 
@@ -77,6 +79,7 @@ export default function ReportsContent() {
         return;
       }
 
+      const errors: string[] = [];
       const responses = await Promise.all(
         urls.map(async (url) => {
           const res = await fetch(url, {
@@ -84,14 +87,20 @@ export default function ReportsContent() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ dateRange }),
           });
-          if (!res.ok) return [];
-          const json = await res.json();
+          const json = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            errors.push(json.details || json.error || "Failed to load report data");
+            return [];
+          }
           return (json.campaigns ?? []) as Campaign[];
         }),
       );
 
       if (!cancelled) {
         setCampaigns(responses.flat());
+        if (errors.length > 0 && responses.flat().length === 0) {
+          setErrorMsg(errors.join(" | "));
+        }
         setLoading(false);
       }
     };
@@ -199,6 +208,12 @@ export default function ReportsContent() {
           className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm mb-6"
         />
       </div>
+
+      {errorMsg && (
+        <div className="mb-4 p-4 rounded-xl border border-red-500/40 bg-red-500/10 text-sm text-red-500">
+          {errorMsg}
+        </div>
+      )}
 
       {loading ? (
         <p className="text-gray-500">Loading report data...</p>

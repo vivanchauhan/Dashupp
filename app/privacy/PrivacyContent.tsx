@@ -1,6 +1,5 @@
 "use client";
 import { motion } from "framer-motion";
-import { useTheme } from "next-themes";
 import Hero from "@/components/Hero";
 
 export default function PrivacyContent() {

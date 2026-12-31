@@ -1,7 +1,6 @@
 "use client";
 import Hero from "@/components/Hero";
 import { motion } from "framer-motion";
-import { useTheme } from "next-themes";
 
 export default function AboutContent() {
   return (

@@ -2,6 +2,7 @@
 import { useTheme } from "next-themes";
 import { useSyncExternalStore } from "react";
 import { motion } from "framer-motion";
+import Image from "next/image";
 import Hero from "@/components/Hero";
 
 const emptySubscribe = () => () => {};
@@ -43,10 +44,13 @@ export default function HomeContent() {
             {/* glow effect */}
             <div className="absolute -inset-1 bg-gradient-to-r from-gray-700 to-gray-900 rounded-2xl blur opacity-30"></div>
 
-            <img
+            <Image
               src={dashboardImg}
               alt="Dashboard preview"
-              className="relative rounded-xl w-full transition-all duration-500"
+              width={1600}
+              height={900}
+              priority
+              className="relative rounded-xl w-full h-auto transition-all duration-500"
             />
           </div>
         </motion.div>

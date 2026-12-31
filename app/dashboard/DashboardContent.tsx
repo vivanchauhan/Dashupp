@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import KPICard from "@/components/KPICard";
 import SpendChart from "@/components/SpendChart";
 import FilterBar from "@/components/FilterBar";
@@ -18,6 +19,7 @@ import {
   evaluateDashboardAlerts,
 } from "@/lib/alerts";
 import { formatMoney, formatNumber } from "@/lib/currency";
+import { canUseDateRange, canUseSmartAlerts, PlanTier } from "@/lib/plans";
 
 type AdsApiResponse = {
   campaigns?: Campaign[];
@@ -43,9 +45,15 @@ export default function DashboardContent() {
   const [connected, setConnected] = useState(false);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [timeSeries, setTimeSeries] = useState<TimeSeriesPoint[]>([]);
+  const [compareSeries, setCompareSeries] = useState<{
+    facebook: TimeSeriesPoint[];
+    google: TimeSeriesPoint[];
+  }>({ facebook: [], google: [] });
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [metric, setMetric] = useState("spend");
+  const [sortBy, setSortBy] = useState("spend");
+  const [plan, setPlan] = useState<PlanTier>("starter");
   const [changes, setChanges] = useState<MetricChanges>({});
   const [alertRules, setAlertRules] =
     useState<AlertRuleConfig>(DEFAULT_ALERT_RULES);
@@ -79,13 +87,41 @@ export default function DashboardContent() {
   const cpc = totals.clicks > 0 ? totals.spend / totals.clicks : 0;
   const cpa = totals.conversions > 0 ? totals.spend / totals.conversions : 0;
   const roas = totals.spend > 0 ? totals.conversionValue / totals.spend : 0;
-  const alerts = evaluateDashboardAlerts(
-    campaigns,
-    totals,
-    changes,
-    alertRules,
-    currency,
-  );
+  const alerts = canUseSmartAlerts(plan)
+    ? evaluateDashboardAlerts(campaigns, totals, changes, alertRules, currency)
+    : [];
+
+  const dateRangeLocked = !canUseDateRange(plan, dateRange);
+
+  const sortedCampaigns = useMemo(() => {
+    const list = [...campaigns];
+    list.sort((a, b) => {
+      if (sortBy === "conversions") return b.conversions - a.conversions;
+      if (sortBy === "clicks") return b.clicks - a.clicks;
+      if (sortBy === "roas") {
+        const roasA = a.spend > 0 ? a.conversionValue / a.spend : 0;
+        const roasB = b.spend > 0 ? b.conversionValue / b.spend : 0;
+        return roasB - roasA;
+      }
+      if (sortBy === "cpc") {
+        const cpcA = a.clicks > 0 ? a.spend / a.clicks : Number.POSITIVE_INFINITY;
+        const cpcB = b.clicks > 0 ? b.spend / b.clicks : Number.POSITIVE_INFINITY;
+        return cpcA - cpcB;
+      }
+      return b.spend - a.spend;
+    });
+    return list;
+  }, [campaigns, sortBy]);
+
+  useEffect(() => {
+    const loadPlan = async () => {
+      const res = await fetch("/api/billing/plan");
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json.plan) setPlan(json.plan);
+    };
+    loadPlan();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -172,14 +208,14 @@ export default function DashboardContent() {
 
       const forceRefresh = refreshTick > 0;
       const responses = await Promise.all(
-        targets.map(async ({ url }) => {
+        targets.map(async ({ provider, url }) => {
           const res = await fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ dateRange, forceRefresh }),
           });
           const json: AdsApiResponse = await res.json();
-          return { ok: res.ok, json };
+          return { provider, ok: res.ok, json };
         }),
       );
 
@@ -201,9 +237,11 @@ export default function DashboardContent() {
         conversionValue: 0,
       };
       const dateMap = new Map<string, TimeSeriesPoint>();
+      const fbSeries: TimeSeriesPoint[] = [];
+      const googleSeries: TimeSeriesPoint[] = [];
       const errors: string[] = [];
 
-      for (const { ok, json } of responses) {
+      for (const { provider, ok, json } of responses) {
         if (!ok) {
           if (json.details || json.error) {
             errors.push(json.details || json.error || "API request failed");
@@ -228,6 +266,8 @@ export default function DashboardContent() {
           prevTotals.conversionValue += json.prevTotals.conversionValue || 0;
         }
         if (json.timeSeries) {
+          if (provider === "facebook") fbSeries.push(...json.timeSeries);
+          if (provider === "google") googleSeries.push(...json.timeSeries);
           for (const pt of json.timeSeries) {
             const existing = dateMap.get(pt.date);
             if (existing) {
@@ -248,6 +288,7 @@ export default function DashboardContent() {
       }
 
       setCampaigns(mergedCampaigns);
+      setCompareSeries({ facebook: fbSeries, google: googleSeries });
       setTimeSeries(
         Array.from(dateMap.values()).sort((a, b) =>
           a.date.localeCompare(b.date),
@@ -330,7 +371,23 @@ export default function DashboardContent() {
         </div>
       </div>
 
-      {loading ? (
+      {dateRangeLocked ? (
+        <div className="mt-6 p-8 border border-[var(--border)] rounded-2xl text-center space-y-3">
+          <p className="text-lg font-semibold">
+            Extended Date Ranges Are a Pro Feature
+          </p>
+          <p className="text-sm text-gray-400">
+            Upgrade to Pro or Agency to unlock Last 90 days and All time
+            analytics.
+          </p>
+          <Link
+            href="/dashboard/billing"
+            className="inline-block mt-2 px-4 py-2 rounded-lg border border-[var(--border)] text-sm font-medium hover:bg-[var(--muted)]"
+          >
+            View Plans →
+          </Link>
+        </div>
+      ) : loading ? (
         <div className="mt-6 space-y-6 animate-pulse">
           <div className="h-8 w-56 rounded-lg bg-[var(--muted)]" />
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -449,11 +506,30 @@ export default function DashboardContent() {
 
           {/* CAMPAIGNS */}
           <div className="mt-8 pt-6 border-t border-[var(--border)]">
-            {campaigns.length === 0 ? (
+            {sortedCampaigns.length === 0 ? (
               <p className="text-gray-500">No campaigns found</p>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-1 lg:grid-cols-2 gap-4">
-                {campaigns.map((c) => (
+              <>
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="text-sm font-medium text-gray-400 uppercase tracking-wide">
+                    Campaigns ({sortedCampaigns.length})
+                  </h2>
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value)}
+                    aria-label="Sort campaigns"
+                    className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs"
+                  >
+                    <option value="spend">Sort: Highest Spend</option>
+                    <option value="conversions">Sort: Most Conversions</option>
+                    <option value="clicks">Sort: Most Clicks</option>
+                    <option value="roas">Sort: Highest ROAS</option>
+                    <option value="cpc">Sort: Lowest CPC</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-1 lg:grid-cols-2 gap-4">
+                  {sortedCampaigns.map((c) => (
                   <div
                     key={`${c.platform}-${c.id}`}
                     className="p-5 rounded-2xl border border-[var(--border)] bg-[var(--background)] shadow-sm hover:shadow-lg hover:-translate-y-1 transition-all duration-200"
@@ -519,7 +595,8 @@ export default function DashboardContent() {
                     </div>
                   </div>
                 ))}
-              </div>
+                </div>
+              </>
             )}
           </div>
 
@@ -551,7 +628,12 @@ export default function DashboardContent() {
                 </button>
               ))}
             </div>
-            <SpendChart data={timeSeries} metric={metric} currency={currency} />
+            <SpendChart
+              data={timeSeries}
+              metric={metric}
+              currency={currency}
+              compareSeries={platform === "all" ? compareSeries : undefined}
+            />
           </div>
         </>
       )}
