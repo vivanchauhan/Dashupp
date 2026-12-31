@@ -36,6 +36,7 @@ type GoogleCustomerSaveResult =
     };
 
 const TOKEN_EXPIRY_BUFFER_MS = 60_000;
+const GOOGLE_ADS_API_VERSION = process.env.GOOGLE_ADS_API_VERSION || "v26";
 
 /**
  * Loads the user's Google Ads integration and refreshes the OAuth access token if expired.
@@ -63,14 +64,16 @@ export async function getValidGoogleIntegration(
     };
   }
 
+  const expiresAtNum = Number(data.expires_at);
   const isExpired =
-    typeof data.expires_at === "number" &&
-    Date.now() >= data.expires_at - TOKEN_EXPIRY_BUFFER_MS;
+    Number.isFinite(expiresAtNum) &&
+    expiresAtNum > 0 &&
+    Date.now() >= expiresAtNum - TOKEN_EXPIRY_BUFFER_MS;
 
   if (!isExpired && data.access_token) {
     return {
       success: true,
-      accessToken: decryptToken(data.access_token),
+      accessToken: decryptToken(data.access_token).trim(),
       customerId: data.customer_id ?? null,
     };
   }
@@ -79,7 +82,7 @@ export async function getValidGoogleIntegration(
     if (data.access_token) {
       return {
         success: true,
-        accessToken: decryptToken(data.access_token),
+        accessToken: decryptToken(data.access_token).trim(),
         customerId: data.customer_id ?? null,
       };
     }
@@ -140,43 +143,77 @@ export async function getValidGoogleIntegration(
  */
 export async function listAccessibleGoogleCustomers(
   userId: string,
+  directAccessToken?: string,
 ): Promise<GoogleCustomerListResult> {
-  const tokenResult = await getValidGoogleIntegration(userId);
-  if (!tokenResult.success) {
-    return tokenResult;
+  let accessToken = directAccessToken?.trim() ?? "";
+  let selectedCustomerId: string | null = null;
+
+  if (!accessToken) {
+    const tokenResult = await getValidGoogleIntegration(userId);
+    if (!tokenResult.success) {
+      return tokenResult;
+    }
+    accessToken = tokenResult.accessToken.trim();
+    selectedCustomerId = tokenResult.customerId;
   }
 
+  const devToken = (process.env.GOOGLE_ADS_DEVELOPER_TOKEN ?? "").trim();
+
   const res = await fetch(
-    "https://googleads.googleapis.com/v18/customers:listAccessibleCustomers",
+    `https://googleads.googleapis.com/${GOOGLE_ADS_API_VERSION}/customers:listAccessibleCustomers`,
     {
-      method: "POST",
+      method: "GET",
       headers: {
-        Authorization: `Bearer ${tokenResult.accessToken}`,
-        "developer-token": process.env.GOOGLE_ADS_DEVELOPER_TOKEN!,
-        "Content-Type": "application/json",
+        Authorization: `Bearer ${accessToken}`,
+        "developer-token": devToken,
         Accept: "application/json",
       },
-      body: JSON.stringify({}),
+      cache: "no-store",
     },
   );
 
   const text = await res.text();
-  let apiData: { resourceNames?: string[] };
+  let apiData: { resourceNames?: string[]; error?: { message?: string; status?: string; details?: unknown } };
   try {
     apiData = JSON.parse(text);
   } catch {
     return {
       success: false,
-      error: "Invalid JSON from Google",
-      status: 500,
-      details: text,
+      error: `Google Ads API (${GOOGLE_ADS_API_VERSION}) returned status ${res.status} (non-JSON response)`,
+      status: res.status || 500,
+      details: text.slice(0, 300),
     };
   }
 
   if (!res.ok) {
+    console.error(
+      "GOOGLE ADS listAccessibleCustomers ERROR:",
+      JSON.stringify(
+        {
+          status: res.status,
+          apiVersion: GOOGLE_ADS_API_VERSION,
+          tokenPrefix: accessToken.slice(0, 5),
+          tokenLength: accessToken.length,
+          hasDevToken: devToken.length > 0,
+          error: apiData.error,
+        },
+        null,
+        2,
+      ),
+    );
+    const details = apiData.error?.details as
+      | Array<{ errors?: Array<{ message?: string; errorCode?: Record<string, string> }> }>
+      | undefined;
+    const innerError = details?.[0]?.errors?.[0];
+    const innerMsg = innerError
+      ? `${Object.values(innerError.errorCode ?? {}).join(", ")}: ${innerError.message ?? ""}`
+      : "";
     return {
       success: false,
-      error: "Google API error",
+      error:
+        innerMsg ||
+        apiData.error?.message ||
+        `Google API error (${res.status})`,
       status: res.status,
       reconnectRequired: res.status === 401,
       details: apiData,
@@ -190,7 +227,7 @@ export async function listAccessibleGoogleCustomers(
   return {
     success: true,
     customerIds,
-    selectedCustomerId: tokenResult.customerId,
+    selectedCustomerId,
   };
 }
 
@@ -229,8 +266,12 @@ export async function saveGoogleCustomerId(
  */
 export async function fetchAndStoreGoogleCustomer(
   userId: string,
+  directAccessToken?: string,
 ): Promise<GoogleCustomerSaveResult> {
-  const listResult = await listAccessibleGoogleCustomers(userId);
+  const listResult = await listAccessibleGoogleCustomers(
+    userId,
+    directAccessToken,
+  );
   if (!listResult.success) {
     return listResult;
   }

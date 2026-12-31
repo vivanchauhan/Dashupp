@@ -44,6 +44,11 @@ export async function GET(req: Request) {
       return NextResponse.redirect(target);
     }
 
+    const redirectUri =
+      process.env.GOOGLE_REDIRECT_URI ||
+      process.env.NEXT_PUBLIC_GOOGLE_REDIRECT_URI ||
+      `${appUrl}/api/google-account`;
+
     const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
       method: "POST",
       headers: {
@@ -51,9 +56,12 @@ export async function GET(req: Request) {
       },
       body: new URLSearchParams({
         code,
-        client_id: process.env.GOOGLE_CLIENT_ID!,
+        client_id:
+          process.env.GOOGLE_CLIENT_ID ||
+          process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
+          "",
         client_secret: process.env.GOOGLE_CLIENT_SECRET!,
-        redirect_uri: process.env.GOOGLE_REDIRECT_URI!,
+        redirect_uri: redirectUri,
         grant_type: "authorization_code",
       }),
     });
@@ -94,7 +102,10 @@ export async function GET(req: Request) {
       );
     }
 
-    const customerResult = await fetchAndStoreGoogleCustomer(sessionUserId);
+    const customerResult = await fetchAndStoreGoogleCustomer(
+      sessionUserId,
+      String(tokenData.access_token),
+    );
     if (!customerResult.success) {
       await supabaseAdmin
         .from("integrations")

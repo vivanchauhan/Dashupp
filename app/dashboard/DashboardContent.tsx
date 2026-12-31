@@ -28,6 +28,7 @@ type AdsApiResponse = {
   syncedAt?: string;
   cached?: boolean;
   error?: string;
+  details?: string;
 };
 
 function computeChange(curr: number, prev: number) {
@@ -204,7 +205,9 @@ export default function DashboardContent() {
 
       for (const { ok, json } of responses) {
         if (!ok) {
-          if (json.error) errors.push(json.error);
+          if (json.details || json.error) {
+            errors.push(json.details || json.error || "API request failed");
+          }
           continue;
         }
         if (json.campaigns) {

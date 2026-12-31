@@ -144,19 +144,22 @@ export async function POST(req: Request) {
       );
     }
 
+    const devToken = (process.env.GOOGLE_ADS_DEVELOPER_TOKEN ?? "").trim();
+    const customerId = integration.customerId.trim();
+    const apiVersion = process.env.GOOGLE_ADS_API_VERSION || "v26";
     const fetchRows = async (range: DateRange | null): Promise<GoogleRow[]> => {
       const whereClause = range
         ? `WHERE segments.date BETWEEN '${range.since}' AND '${range.until}'`
         : "";
       const res = await fetch(
-        `https://googleads.googleapis.com/v18/customers/${integration.customerId}/googleAds:search`,
+        `https://googleads.googleapis.com/${apiVersion}/customers/${customerId}/googleAds:search`,
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${integration.accessToken}`,
-            "developer-token": process.env.GOOGLE_ADS_DEVELOPER_TOKEN!,
-            "login-customer-id": integration.customerId!,
+            Authorization: `Bearer ${integration.accessToken.trim()}`,
+            "developer-token": devToken,
             "Content-Type": "application/json",
+            Accept: "application/json",
           },
           body: JSON.stringify({
             query: `
@@ -178,10 +181,39 @@ export async function POST(req: Request) {
         },
       );
 
-      const json = await res.json();
-      if (!res.ok || json.error) {
+      const text = await res.text();
+      let json: {
+        results?: GoogleRow[];
+        error?: {
+          message?: string;
+          details?: Array<{
+            errors?: Array<{
+              message?: string;
+              errorCode?: Record<string, string>;
+            }>;
+          }>;
+        };
+      };
+      try {
+        json = JSON.parse(text);
+      } catch {
         throw new Error(
-          json.error?.message ||
+          `Google Ads API (${apiVersion}) returned status ${res.status} (non-JSON)`,
+        );
+      }
+
+      if (!res.ok || json.error) {
+        console.error(
+          "GOOGLE ADS search ERROR:",
+          JSON.stringify({ status: res.status, customerId, error: json.error }, null, 2),
+        );
+        const inner = json.error?.details?.[0]?.errors?.[0];
+        const innerMsg = inner
+          ? `${Object.values(inner.errorCode ?? {}).join(", ")}: ${inner.message ?? ""}`
+          : "";
+        throw new Error(
+          innerMsg ||
+            json.error?.message ||
             `Google Ads API returned status ${res.status}`,
         );
       }

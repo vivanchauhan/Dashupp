@@ -190,23 +190,10 @@ export default function IntegrationContent() {
     }
   };
 
-  // CONNECT GOOGLE
-  const connectGoogle = async () => {
-    const { data } = await supabase.auth.getUser();
-    const user = data.user;
-    if (!user) return;
-
-    const authUrl =
-      `https://accounts.google.com/o/oauth2/v2/auth?` +
-      `client_id=${process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID}` +
-      `&redirect_uri=${process.env.NEXT_PUBLIC_GOOGLE_REDIRECT_URI}` +
-      `&response_type=code` +
-      `&scope=https://www.googleapis.com/auth/adwords` +
-      `&access_type=offline` +
-      `&prompt=consent select_account` +
-      `&state=${user.id}`;
-
-    window.open(authUrl, "_self");
+  // CONNECT GOOGLE (uses server route so client_id/redirect_uri are properly encoded)
+  const connectGoogle = () => {
+    setErrorMsg(null);
+    window.location.assign("/api/google-ads/oauth");
   };
 
   // CONNECT FACEBOOK (uses standalone OAuth route so Dashupp login is never replaced)
