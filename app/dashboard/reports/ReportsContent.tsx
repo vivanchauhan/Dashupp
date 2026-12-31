@@ -6,6 +6,17 @@ import { supabase } from "@/lib/supabase";
 import { Campaign } from "@/types/campaign";
 import { formatMoney, formatNumber } from "@/lib/currency";
 
+type SharedReport = {
+  id: string;
+  token: string;
+  title: string;
+  agency_name: string | null;
+  platform: string;
+  date_range: string;
+  currency: string;
+  created_at: string;
+};
+
 function escapeCsvCell(value: string | number) {
   const str = String(value);
   if (str.includes(",") || str.includes('"') || str.includes("\n")) {
@@ -22,6 +33,69 @@ export default function ReportsContent() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [currency, setCurrency] = useState("INR");
+  const [sharedReports, setSharedReports] = useState<SharedReport[]>([]);
+  const [showSharePanel, setShowSharePanel] = useState(false);
+  const [shareTitle, setShareTitle] = useState("");
+  const [shareAgency, setShareAgency] = useState("");
+  const [creatingShare, setCreatingShare] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const loadShared = async () => {
+      const res = await fetch("/api/reports/share");
+      if (!res.ok) return;
+      const json = await res.json();
+      setSharedReports(json.reports ?? []);
+    };
+    loadShared();
+  }, []);
+
+  const handleCreateShare = async () => {
+    setCreatingShare(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/reports/share", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: shareTitle || `Ad Report (${dateRange})`,
+          agencyName: shareAgency,
+          platform,
+          dateRange,
+          currency,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setErrorMsg(json.error || "Failed to create share link.");
+        return;
+      }
+      if (json.report) {
+        setSharedReports((prev) => [json.report, ...prev]);
+        setShareTitle("");
+      }
+    } finally {
+      setCreatingShare(false);
+    }
+  };
+
+  const handleRevokeShare = async (id: string) => {
+    const res = await fetch("/api/reports/share", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    if (res.ok) {
+      setSharedReports((prev) => prev.filter((r) => r.id !== id));
+    }
+  };
+
+  const handleCopyShare = async (report: SharedReport) => {
+    const url = `${window.location.origin}/share/${report.token}`;
+    await navigator.clipboard.writeText(url);
+    setCopiedId(report.id);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -174,7 +248,13 @@ export default function ReportsContent() {
           </p>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={() => setShowSharePanel((v) => !v)}
+            className="px-4 py-2 rounded-lg border border-[var(--border)] bg-[var(--foreground)] text-[var(--background)] text-sm font-medium hover:opacity-90"
+          >
+            Share Client Link
+          </button>
           <button
             onClick={exportCsv}
             disabled={filtered.length === 0}
@@ -191,6 +271,86 @@ export default function ReportsContent() {
           </button>
         </div>
       </div>
+
+      {showSharePanel && (
+        <div className="mb-6 p-5 rounded-2xl border border-[var(--border)] bg-[var(--background)] space-y-4">
+          <div>
+            <h2 className="text-base font-semibold">
+              White-Label Shareable Client Links
+            </h2>
+            <p className="text-xs text-gray-400">
+              Create a read-only link for your client using the selected
+              platform ({platform}), range ({dateRange}), and currency ({currency}
+              ). No login required for your client.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <input
+              type="text"
+              value={shareTitle}
+              onChange={(e) => setShareTitle(e.target.value)}
+              placeholder="Report title (e.g. Acme — Monthly Ads)"
+              className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm"
+            />
+            <input
+              type="text"
+              value={shareAgency}
+              onChange={(e) => setShareAgency(e.target.value)}
+              placeholder="Your Agency / Brand Name"
+              className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm"
+            />
+            <button
+              onClick={handleCreateShare}
+              disabled={creatingShare}
+              className="px-4 py-2 rounded-lg border border-[var(--border)] text-sm font-medium hover:bg-[var(--muted)] disabled:opacity-50"
+            >
+              {creatingShare ? "Creating..." : "Generate Share Link"}
+            </button>
+          </div>
+
+          {sharedReports.length > 0 && (
+            <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+              {sharedReports.map((r) => (
+                <div
+                  key={r.id}
+                  className="flex flex-wrap items-center justify-between gap-2 text-sm py-2"
+                >
+                  <div className="min-w-0">
+                    <p className="font-medium truncate">{r.title}</p>
+                    <p className="text-xs text-gray-400">
+                      {r.agency_name ? `${r.agency_name} · ` : ""}
+                      {r.platform} · {r.date_range} · {r.currency}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => handleCopyShare(r)}
+                      className="px-3 py-1 rounded-lg border border-[var(--border)] text-xs hover:bg-[var(--muted)]"
+                    >
+                      {copiedId === r.id ? "Copied!" : "Copy Link"}
+                    </button>
+                    <a
+                      href={`/share/${r.token}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-3 py-1 rounded-lg border border-[var(--border)] text-xs hover:bg-[var(--muted)]"
+                    >
+                      Open
+                    </a>
+                    <button
+                      onClick={() => handleRevokeShare(r.id)}
+                      className="px-3 py-1 rounded-lg border border-red-500/40 text-xs text-red-400 hover:bg-red-500/10"
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
         <FilterBar

@@ -2,7 +2,7 @@
 import { useTheme } from "next-themes";
 import { Sun, Moon } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { User } from "@supabase/supabase-js";
 import Link from "next/link";
@@ -10,6 +10,7 @@ import Link from "next/link";
 const emptySubscribe = () => () => {};
 
 export default function Navbar() {
+  const pathname = usePathname();
   const { resolvedTheme, setTheme } = useTheme();
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
@@ -43,8 +44,8 @@ export default function Navbar() {
     router.push("/login");
   };
 
-  // ✅ don't render until mounted
-  if (!mounted) return null;
+  // ✅ don't render until mounted or on white-label share pages
+  if (!mounted || pathname?.startsWith("/share/")) return null;
 
   return (
     <div className="w-full h-16 bg-[var(--background)] text-[var(--foreground)] border-b border-[var(--border)] flex items-center justify-between px-6">

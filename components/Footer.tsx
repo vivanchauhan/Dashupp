@@ -1,5 +1,11 @@
+"use client";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
+
 export default function Footer() {
+  const pathname = usePathname();
+  if (pathname?.startsWith("/share/")) return null;
+
   return (
     <footer className="w-full mt-24 border-t border-[var(--border)] pt-10 pb-6 text-sm text-gray-400">
       <div className="max-w-6xl mx-auto px-6">
