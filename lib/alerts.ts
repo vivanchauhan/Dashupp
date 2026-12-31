@@ -1,4 +1,5 @@
 import { Campaign, MetricChanges, MetricTotals } from "@/types/campaign";
+import { formatMoney } from "@/lib/currency";
 
 export type AlertRuleConfig = {
   monthlyBudget: number;
@@ -27,6 +28,7 @@ export function evaluateDashboardAlerts(
   totals: MetricTotals,
   changes: MetricChanges,
   rules: AlertRuleConfig = DEFAULT_ALERT_RULES,
+  currency = "INR",
 ): DashboardAlert[] {
   const alerts: DashboardAlert[] = [];
 
@@ -49,7 +51,7 @@ export function evaluateDashboardAlerts(
       id: "budget-pacing",
       severity: "warning",
       title: "Budget Pacing Warning",
-      message: `Current period spend (₹${totals.spend.toFixed(0)}) has reached ${pct.toFixed(0)}% of your ₹${rules.monthlyBudget.toLocaleString()} budget cap.`,
+      message: `Current period spend (${formatMoney(totals.spend, currency, 0)}) has reached ${pct.toFixed(0)}% of your ${formatMoney(rules.monthlyBudget, currency, 0)} budget cap.`,
     });
   }
 

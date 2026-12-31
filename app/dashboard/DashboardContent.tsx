@@ -17,7 +17,7 @@ import {
   DEFAULT_ALERT_RULES,
   evaluateDashboardAlerts,
 } from "@/lib/alerts";
-import { formatMoney, getCurrencySymbol } from "@/lib/currency";
+import { formatMoney, formatNumber } from "@/lib/currency";
 
 type AdsApiResponse = {
   campaigns?: Campaign[];
@@ -73,10 +73,18 @@ export default function DashboardContent() {
     },
   );
 
+  const ctr =
+    totals.impressions > 0 ? (totals.clicks / totals.impressions) * 100 : 0;
   const cpc = totals.clicks > 0 ? totals.spend / totals.clicks : 0;
   const cpa = totals.conversions > 0 ? totals.spend / totals.conversions : 0;
   const roas = totals.spend > 0 ? totals.conversionValue / totals.spend : 0;
-  const alerts = evaluateDashboardAlerts(campaigns, totals, changes, alertRules);
+  const alerts = evaluateDashboardAlerts(
+    campaigns,
+    totals,
+    changes,
+    alertRules,
+    currency,
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -320,7 +328,26 @@ export default function DashboardContent() {
       </div>
 
       {loading ? (
-        <p className="text-gray-500 mt-6">Fetching campaigns...</p>
+        <div className="mt-6 space-y-6 animate-pulse">
+          <div className="h-8 w-56 rounded-lg bg-[var(--muted)]" />
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            {Array.from({ length: 8 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="h-28 rounded-2xl border border-[var(--border)] bg-[var(--muted)]/50"
+              />
+            ))}
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {Array.from({ length: 2 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="h-32 rounded-2xl border border-[var(--border)] bg-[var(--muted)]/50"
+              />
+            ))}
+          </div>
+          <div className="h-72 rounded-2xl border border-[var(--border)] bg-[var(--muted)]/50" />
+        </div>
       ) : !connected ? (
         <div className="mt-6 p-6 border border-[var(--border)] rounded-xl text-center">
           <p className="text-gray-500 mb-3">{disconnectedMessage}</p>
@@ -343,8 +370,8 @@ export default function DashboardContent() {
                   key={alert.id}
                   className={`p-4 rounded-xl border text-sm ${
                     alert.severity === "warning"
-                      ? "border-yellow-500/40 bg-yellow-500/10 text-yellow-200"
-                      : "border-blue-500/40 bg-blue-500/10 text-blue-200"
+                      ? "border-yellow-500/40 bg-yellow-500/10 text-yellow-700 dark:text-yellow-200"
+                      : "border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-200"
                   }`}
                 >
                   <p className="font-semibold">{alert.title}</p>
@@ -370,14 +397,25 @@ export default function DashboardContent() {
 
             <KPICard
               title="Clicks"
-              value={totals.clicks > 0 ? `${totals.clicks}` : "—"}
+              value={
+                totals.clicks > 0 ? formatNumber(totals.clicks, currency) : "—"
+              }
               change={changes?.clicks}
             />
 
             <KPICard
               title="Impressions"
-              value={totals.impressions > 0 ? `${totals.impressions}` : "—"}
+              value={
+                totals.impressions > 0
+                  ? formatNumber(totals.impressions, currency)
+                  : "—"
+              }
               change={changes?.impressions}
+            />
+
+            <KPICard
+              title="CTR"
+              value={ctr > 0 ? `${ctr.toFixed(2)}%` : "—"}
             />
 
             <KPICard
@@ -389,7 +427,7 @@ export default function DashboardContent() {
               title="Conversions"
               value={
                 totals.conversions > 0
-                  ? `${Math.round(totals.conversions)}`
+                  ? formatNumber(totals.conversions, currency)
                   : "—"
               }
               change={changes?.conversions}
@@ -451,29 +489,28 @@ export default function DashboardContent() {
                       <div>
                         <p className="text-gray-500">Spend</p>
                         <p className="font-medium">
-                          {getCurrencySymbol(currency)}
-                          {c.spend.toLocaleString()}
+                          {formatMoney(c.spend, currency, 2)}
                         </p>
                       </div>
 
                       <div>
                         <p className="text-gray-500">Clicks</p>
                         <p className="font-medium">
-                          {c.clicks.toLocaleString()}
+                          {formatNumber(c.clicks, currency)}
                         </p>
                       </div>
 
                       <div>
                         <p className="text-gray-500">Impressions</p>
                         <p className="font-medium">
-                          {c.impressions.toLocaleString()}
+                          {formatNumber(c.impressions, currency)}
                         </p>
                       </div>
 
                       <div>
                         <p className="text-gray-500">Conversions</p>
                         <p className="font-medium">
-                          {Math.round(c.conversions).toLocaleString()}
+                          {formatNumber(c.conversions, currency)}
                         </p>
                       </div>
                     </div>
@@ -501,9 +538,9 @@ export default function DashboardContent() {
                 <button
                   key={m}
                   onClick={() => setMetric(m)}
-                  className={`px-3 py-1 rounded-lg border text-sm ${
+                  className={`px-3 py-1 rounded-lg border text-sm transition-colors ${
                     metric === m
-                      ? "bg-white text-black"
+                      ? "bg-[var(--foreground)] text-[var(--background)] border-[var(--foreground)] font-medium"
                       : "border-[var(--border)] hover:bg-[var(--muted)]"
                   }`}
                 >

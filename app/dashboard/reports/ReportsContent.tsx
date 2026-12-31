@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import FilterBar from "@/components/FilterBar";
 import { supabase } from "@/lib/supabase";
 import { Campaign } from "@/types/campaign";
-import { formatMoney } from "@/lib/currency";
+import { formatMoney, formatNumber } from "@/lib/currency";
 
 function escapeCsvCell(value: string | number) {
   const str = String(value);
@@ -244,10 +244,10 @@ export default function ReportsContent() {
                       {formatMoney(c.spend, currency, 2)}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      {c.impressions.toLocaleString()}
+                      {formatNumber(c.impressions, currency)}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      {c.clicks.toLocaleString()}
+                      {formatNumber(c.clicks, currency)}
                     </td>
                     <td className="px-4 py-3 text-right">{ctr.toFixed(2)}%</td>
                     <td className="px-4 py-3 text-right">
