@@ -1,96 +1,143 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!,
-);
+import { getAuthenticatedUserId } from "@/lib/auth";
+import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export async function POST(req: Request) {
   try {
-    const { userId } = await req.json();
-
+    const userId = await getAuthenticatedUserId();
     if (!userId) {
-      return NextResponse.json({ error: "No userId" }, { status: 400 });
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    // ✅ Get FB integration
-    const { data, error } = await supabase
-      .from("integrations")
-      .select("*")
-      .eq("user_id", userId)
-      .eq("provider", "facebook")
-      .single();
+    const { token: receivedToken } = await req.json();
 
-    if (error || !data) {
+    let token = receivedToken;
+
+    if (typeof token === "object" && token !== null) {
+      token = token.access_token ?? token.provider_token;
+    }
+
+    token = String(token ?? "")
+      .trim()
+      .replace(/^Bearer\s+/i, "")
+      .replace(/^["']+|["']+$/g, "");
+
+    console.log("FB TOKEN CHECK:", {
+      tokenLength: token.length,
+      tokenPrefix: token.slice(0, 4),
+      hasSpaces: /\s/.test(token),
+    });
+
+    if (
+      !token ||
+      token === "undefined" ||
+      token === "null" ||
+      token === "[object Object]"
+    ) {
       return NextResponse.json(
-        { error: "No FB integration found" },
+        {
+          error: "Facebook access token was not received",
+          reconnectRequired: true,
+        },
         { status: 400 },
       );
     }
 
-    const token = data.access_token;
-
-    // ✅ Fetch ad accounts
+    // Fetch Facebook ad accounts using the fresh OAuth token.
     const res = await fetch(
-      `https://graph.facebook.com/v18.0/me/adaccounts?fields=id,name`,
+      "https://graph.facebook.com/v18.0/me/adaccounts?fields=id,name",
       {
+        method: "GET",
         headers: {
           Authorization: `Bearer ${token}`,
         },
+        cache: "no-store",
+        signal: AbortSignal.timeout(20_000),
       },
     );
 
     const fbData = await res.json();
-    console.log("FB ACCOUNTS:", fbData);
+
+    if (!res.ok || fbData.error) {
+      console.error("FB ACCOUNTS ERROR:", {
+        status: res.status,
+        error: fbData.error,
+      });
+
+      return NextResponse.json(
+        {
+          error: "Unable to fetch Facebook ad accounts",
+          details: fbData.error?.message || "Facebook API request failed",
+          facebookCode: fbData.error?.code,
+          reconnectRequired: fbData.error?.code === 190,
+        },
+        { status: 401 },
+      );
+    }
+
+    console.log("FB ACCOUNTS FOUND:", fbData.data?.length || 0);
 
     const accounts = fbData.data;
 
     if (!accounts || accounts.length === 0) {
       return NextResponse.json(
-        { error: "No ad accounts found" },
-        { status: 400 },
+        { error: "No Facebook ad accounts found" },
+        { status: 404 },
       );
     }
 
-    const adAccountId = accounts[0].id; // act_XXXX
+    const adAccountId = accounts[0].id;
 
     console.log("SELECTED ACCOUNT:", adAccountId);
 
-    // ✅ Save customer_id
-    const { error: upsertError } = await supabase.from("integrations").upsert(
-      {
-        user_id: userId,
-        provider: "facebook",
-        access_token: token,
-        customer_id: adAccountId,
-        connected: true,
-      },
-      { onConflict: "user_id,provider" },
-    );
+    // Insert for new users or update the existing integration.
+    const { data, error } = await supabaseAdmin
+      .from("integrations")
+      .upsert(
+        {
+          user_id: userId,
+          provider: "facebook",
+          access_token: token,
+          customer_id: adAccountId,
+          connected: true,
+        },
+        {
+          onConflict: "user_id,provider",
+        },
+      )
+      .select()
+      .single();
 
-    if (upsertError) {
-      console.error("❌ UPSERT ERROR:", upsertError);
-      return NextResponse.json({ error: "DB update failed" }, { status: 500 });
+    if (error) {
+      console.error("UPSERT ERROR:", error);
+
+      return NextResponse.json(
+        {
+          error: "DB update failed",
+          details: error.message,
+          code: error.code,
+        },
+        { status: 500 },
+      );
     }
-
-    console.log("✅ UPSERT SUCCESS");
-    // const { error: updateError } = await supabase
-    //   .from("integrations")
-    //   .update({ customer_id: adAccountId, connected: true })
-    //   .eq("user_id", userId)
-    //   .eq("provider", "facebook");
-
-    // if (updateError) {
-    //   console.error("DB UPDATE ERROR:", updateError);
-    // }
 
     return NextResponse.json({
       success: true,
       adAccountId,
+      integration: data,
     });
   } catch (err) {
-    console.error("FB SETUP ERROR:", err);
-    return NextResponse.json({ error: "Server error" }, { status: 500 });
+    const message =
+      err instanceof Error ? err.message : "Unknown Facebook setup error";
+
+    console.error("FB SETUP ERROR:", message);
+
+    return NextResponse.json(
+      {
+        error: "Server error",
+        details: message,
+      },
+      { status: 500 },
+    );
   }
 }

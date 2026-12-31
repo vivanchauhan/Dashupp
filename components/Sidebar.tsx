@@ -4,9 +4,10 @@ import { usePathname } from "next/navigation";
 
 const navItems = [
   { href: "/dashboard", label: "Dashboard" },
-  // { href: "/dashboard/reports", label: "Reports" },
-  // { href: "/dashboard/settings", label: "Settings" },
+  { href: "/dashboard/reports", label: "Reports" },
   { href: "/dashboard/integrations", label: "Integrations" },
+  { href: "/dashboard/settings", label: "Settings" },
+  { href: "/dashboard/billing", label: "Billing" },
 ];
 
 export default function Sidebar() {

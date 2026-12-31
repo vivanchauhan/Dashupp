@@ -1,84 +1,285 @@
-import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!,
-);
+import { getAuthenticatedUserId } from "@/lib/auth";
+import { getValidGoogleIntegration } from "@/lib/google-ads";
+import { getCachedAdsPayload, setCachedAdsPayload } from "@/lib/metrics-cache";
+import { Campaign, MetricTotals, TimeSeriesPoint } from "@/types/campaign";
 
 type GoogleRow = {
-  campaign: {
-    id: string;
-    name: string;
-    status: string;
+  campaign?: {
+    id?: string;
+    name?: string;
+    status?: string;
   };
-  metrics: {
-    clicks: number;
-    impressions: number;
-    cost_micros: number;
+  segments?: {
+    date?: string;
+  };
+  metrics?: {
+    clicks?: string | number;
+    impressions?: string | number;
+    costMicros?: string | number;
+    cost_micros?: string | number;
+    conversions?: string | number;
+    conversionsValue?: string | number;
+    conversions_value?: string | number;
   };
 };
 
-export async function POST(req: Request) {
-  const { userId } = await req.json();
+type DateRange = {
+  since: string;
+  until: string;
+};
 
-  const { data, error } = await supabase
-    .from("integrations")
-    .select("*")
-    .eq("user_id", userId)
-    .eq("provider", "google")
-    .single();
+function buildDateRanges(dateRange?: string): {
+  current: DateRange;
+  previous: DateRange;
+} {
+  const days = dateRange === "30d" ? 30 : 7;
 
-  if (error || !data) {
-    return NextResponse.json({ error: "No integration" }, { status: 404 });
-  }
+  const until = new Date();
+  const since = new Date();
+  since.setDate(until.getDate() - (days - 1));
 
-  const row = data;
+  const prevUntil = new Date(since);
+  prevUntil.setDate(prevUntil.getDate() - 1);
 
-  if (!row.customer_id) {
-    return NextResponse.json(
-      { error: "No customer_id found" },
-      { status: 400 },
-    );
-  }
+  const prevSince = new Date(prevUntil);
+  prevSince.setDate(prevSince.getDate() - (days - 1));
 
-  const res = await fetch(
-    `https://googleads.googleapis.com/v14/customers/${row.customer_id}/googleAds:search`,
+  return {
+    current: {
+      since: since.toISOString().split("T")[0],
+      until: until.toISOString().split("T")[0],
+    },
+    previous: {
+      since: prevSince.toISOString().split("T")[0],
+      until: prevUntil.toISOString().split("T")[0],
+    },
+  };
+}
+
+function getTotals(rows: GoogleRow[]): MetricTotals {
+  return rows.reduce(
+    (acc, row) => {
+      const micros = Number(
+        row.metrics?.costMicros ?? row.metrics?.cost_micros ?? 0,
+      );
+      acc.spend += micros / 1_000_000;
+      acc.clicks += Number(row.metrics?.clicks ?? 0);
+      acc.impressions += Number(row.metrics?.impressions ?? 0);
+      acc.conversions += Number(row.metrics?.conversions ?? 0);
+      acc.conversionValue += Number(
+        row.metrics?.conversionsValue ?? row.metrics?.conversions_value ?? 0,
+      );
+      return acc;
+    },
     {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${row.access_token}`,
-        "developer-token": process.env.GOOGLE_ADS_DEVELOPER_TOKEN!,
-        "login-customer-id": row.customer_id,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        query: `
-          SELECT
-            campaign.id,
-            campaign.name,
-            campaign.status,
-            metrics.clicks,
-            metrics.impressions,
-            metrics.cost_micros
-          FROM campaign
-        `,
-      }),
+      spend: 0,
+      clicks: 0,
+      impressions: 0,
+      conversions: 0,
+      conversionValue: 0,
     },
   );
+}
 
-  const json = await res.json();
-  console.log("👉 GOOGLE ADS DATA:", json);
+function getChange(curr: number, prev: number) {
+  if (prev === 0) {
+    return curr === 0 ? 0 : 100;
+  }
+  return ((curr - prev) / prev) * 100;
+}
 
-  const campaigns =
-    json.results?.map((row: GoogleRow) => ({
-      id: row.campaign.id,
-      name: row.campaign.name,
-      status: row.campaign.status,
-      clicks: row.metrics.clicks || 0,
-      impressions: row.metrics.impressions || 0,
-      spend: (row.metrics.cost_micros || 0) / 1_000_000,
-    })) || [];
+export async function POST(req: Request) {
+  try {
+    const userId = await getAuthenticatedUserId();
+    if (!userId) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
 
-  return NextResponse.json({ campaigns });
+    const body = await req.json().catch(() => ({}));
+    const rangeKey = body?.dateRange === "30d" ? "30d" : "7d";
+    const forceRefresh = Boolean(body?.forceRefresh);
+
+    if (!forceRefresh) {
+      const cached = await getCachedAdsPayload<Record<string, unknown>>(
+        userId,
+        "google",
+        rangeKey,
+      );
+      if (cached) {
+        return NextResponse.json({
+          ...cached.payload,
+          cached: true,
+          syncedAt: cached.syncedAt,
+        });
+      }
+    }
+
+    const { current: timeRange, previous: prevRange } = buildDateRanges(
+      rangeKey,
+    );
+
+    const integration = await getValidGoogleIntegration(userId);
+    if (!integration.success) {
+      return NextResponse.json(
+        {
+          error: integration.error,
+          reconnectRequired: integration.reconnectRequired,
+          details: integration.details,
+        },
+        { status: integration.status },
+      );
+    }
+
+    if (!integration.customerId) {
+      return NextResponse.json(
+        { error: "No Google Ads customer_id selected" },
+        { status: 400 },
+      );
+    }
+
+    const fetchRows = async (range: DateRange): Promise<GoogleRow[]> => {
+      const res = await fetch(
+        `https://googleads.googleapis.com/v18/customers/${integration.customerId}/googleAds:search`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${integration.accessToken}`,
+            "developer-token": process.env.GOOGLE_ADS_DEVELOPER_TOKEN!,
+            "login-customer-id": integration.customerId!,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            query: `
+              SELECT
+                campaign.id,
+                campaign.name,
+                campaign.status,
+                segments.date,
+                metrics.clicks,
+                metrics.impressions,
+                metrics.cost_micros,
+                metrics.conversions,
+                metrics.conversions_value
+              FROM campaign
+              WHERE segments.date BETWEEN '${range.since}' AND '${range.until}'
+            `,
+          }),
+          cache: "no-store",
+        },
+      );
+
+      const json = await res.json();
+      if (!res.ok || json.error) {
+        throw new Error(
+          json.error?.message ||
+            `Google Ads API returned status ${res.status}`,
+        );
+      }
+
+      return json.results ?? [];
+    };
+
+    const [currentRows, prevRows] = await Promise.all([
+      fetchRows(timeRange),
+      fetchRows(prevRange),
+    ]);
+
+    const currentTotals = getTotals(currentRows);
+    const prevTotals = getTotals(prevRows);
+
+    const changes = {
+      spend: getChange(currentTotals.spend, prevTotals.spend),
+      clicks: getChange(currentTotals.clicks, prevTotals.clicks),
+      impressions: getChange(currentTotals.impressions, prevTotals.impressions),
+      conversions: getChange(currentTotals.conversions, prevTotals.conversions),
+    };
+
+    // Aggregate segmented rows by campaign ID
+    const campaignMap = new Map<string, Campaign>();
+    const dateMap = new Map<string, TimeSeriesPoint>();
+
+    for (const row of currentRows) {
+      const id = String(row.campaign?.id ?? "");
+      const spend =
+        Number(row.metrics?.costMicros ?? row.metrics?.cost_micros ?? 0) /
+        1_000_000;
+      const clicks = Number(row.metrics?.clicks ?? 0);
+      const impressions = Number(row.metrics?.impressions ?? 0);
+      const conversions = Number(row.metrics?.conversions ?? 0);
+      const conversionValue = Number(
+        row.metrics?.conversionsValue ?? row.metrics?.conversions_value ?? 0,
+      );
+
+      const existingCampaign = campaignMap.get(id);
+      if (existingCampaign) {
+        existingCampaign.spend += spend;
+        existingCampaign.clicks += clicks;
+        existingCampaign.impressions += impressions;
+        existingCampaign.conversions += conversions;
+        existingCampaign.conversionValue += conversionValue;
+      } else {
+        campaignMap.set(id, {
+          id,
+          name: row.campaign?.name ?? "Unnamed Campaign",
+          status: row.campaign?.status ?? "UNKNOWN",
+          platform: "google",
+          spend,
+          clicks,
+          impressions,
+          conversions,
+          conversionValue,
+        });
+      }
+
+      const date = row.segments?.date;
+      if (date) {
+        const existingDate = dateMap.get(date);
+        if (existingDate) {
+          existingDate.spend += spend;
+          existingDate.clicks += clicks;
+          existingDate.impressions += impressions;
+          existingDate.conversions += conversions;
+          existingDate.conversionValue += conversionValue;
+        } else {
+          dateMap.set(date, {
+            date,
+            spend,
+            clicks,
+            impressions,
+            conversions,
+            conversionValue,
+          });
+        }
+      }
+    }
+
+    const campaigns = Array.from(campaignMap.values());
+    const timeSeries = Array.from(dateMap.values()).sort((a, b) =>
+      a.date.localeCompare(b.date),
+    );
+
+    const payload = {
+      campaigns,
+      changes,
+      totals: currentTotals,
+      prevTotals,
+      timeSeries,
+    };
+
+    await setCachedAdsPayload(userId, "google", rangeKey, payload);
+
+    return NextResponse.json({
+      ...payload,
+      cached: false,
+      syncedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Unknown Google Ads API error";
+    return NextResponse.json(
+      { error: "Google Ads API failed", details: message },
+      { status: 502 },
+    );
+  }
 }

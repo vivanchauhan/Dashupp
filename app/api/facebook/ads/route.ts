@@ -1,47 +1,139 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { getAuthenticatedUserId } from "@/lib/auth";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { getCachedAdsPayload, setCachedAdsPayload } from "@/lib/metrics-cache";
+import { MetricTotals, TimeSeriesPoint } from "@/types/campaign";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!,
-);
+type FbAction = {
+  action_type?: string;
+  value?: string | number;
+};
+
+type FbInsightRow = {
+  date_start?: string;
+  spend?: string | number;
+  clicks?: string | number;
+  impressions?: string | number;
+  actions?: FbAction[];
+  action_values?: FbAction[];
+};
+
+type FbCampaignRow = {
+  id: string;
+  name: string;
+  status: string;
+  insights?: {
+    data?: FbInsightRow[];
+  };
+};
+
+const CONVERSION_ACTION_TYPES = new Set([
+  "purchase",
+  "offsite_conversion.fb_pixel_purchase",
+  "lead",
+  "offsite_conversion.fb_pixel_lead",
+  "complete_registration",
+  "offsite_conversion.fb_pixel_complete_registration",
+  "onsite_conversion.lead_grouped",
+]);
+
+function extractConversions(actions?: FbAction[]): number {
+  if (!actions) return 0;
+  return actions.reduce((sum, a) => {
+    if (a.action_type && CONVERSION_ACTION_TYPES.has(a.action_type)) {
+      return sum + Number(a.value || 0);
+    }
+    return sum;
+  }, 0);
+}
+
+function extractConversionValue(actionValues?: FbAction[]): number {
+  if (!actionValues) return 0;
+  return actionValues.reduce((sum, a) => {
+    if (a.action_type && CONVERSION_ACTION_TYPES.has(a.action_type)) {
+      return sum + Number(a.value || 0);
+    }
+    return sum;
+  }, 0);
+}
+
+function getTotals(data: FbCampaignRow[]): MetricTotals {
+  return data.reduce(
+    (acc, c) => {
+      const insight = c.insights?.data?.[0];
+      acc.spend += Number(insight?.spend || 0);
+      acc.clicks += Number(insight?.clicks || 0);
+      acc.impressions += Number(insight?.impressions || 0);
+      acc.conversions += extractConversions(insight?.actions);
+      acc.conversionValue += extractConversionValue(insight?.action_values);
+      return acc;
+    },
+    {
+      spend: 0,
+      clicks: 0,
+      impressions: 0,
+      conversions: 0,
+      conversionValue: 0,
+    },
+  );
+}
+
+function getChange(curr: number, prev: number) {
+  if (prev === 0) {
+    return curr === 0 ? 0 : 100;
+  }
+  return ((curr - prev) / prev) * 100;
+}
 
 export async function POST(req: Request) {
   try {
-    const { userId, dateRange } = await req.json();
-
+    const userId = await getAuthenticatedUserId();
     if (!userId) {
-      return NextResponse.json({ error: "No userId" }, { status: 400 });
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    // 🧠 DATE LOGIC
-    const days = dateRange === "30d" ? 30 : 7;
+    const { dateRange, forceRefresh } = await req.json();
+    const rangeKey = dateRange === "30d" ? "30d" : "7d";
+    const days = rangeKey === "30d" ? 30 : 7;
 
-    const since = new Date();
-    since.setDate(since.getDate() - days);
+    if (!forceRefresh) {
+      const cached = await getCachedAdsPayload<Record<string, unknown>>(
+        userId,
+        "facebook",
+        rangeKey,
+      );
+      if (cached) {
+        return NextResponse.json({
+          ...cached.payload,
+          cached: true,
+          syncedAt: cached.syncedAt,
+        });
+      }
+    }
 
     const until = new Date();
+    const since = new Date();
+    since.setDate(until.getDate() - (days - 1));
 
     const timeRange = {
       since: since.toISOString().split("T")[0],
       until: until.toISOString().split("T")[0],
     };
 
-    const prevSince = new Date();
-    prevSince.setDate(prevSince.getDate() - days * 2);
+    const prevUntil = new Date(since);
+    prevUntil.setDate(prevUntil.getDate() - 1);
 
-    const prevUntil = new Date();
-    prevUntil.setDate(prevUntil.getDate() - days);
+    const prevSince = new Date(prevUntil);
+    prevSince.setDate(prevSince.getDate() - (days - 1));
 
     const prevRange = {
       since: prevSince.toISOString().split("T")[0],
       until: prevUntil.toISOString().split("T")[0],
     };
 
-    // ✅ Get integration
-    const { data, error } = await supabase
+    const { data, error } = await supabaseAdmin
       .from("integrations")
-      .select("*")
+      .select("access_token, customer_id, connected")
       .eq("user_id", userId)
       .eq("provider", "facebook")
       .single();
@@ -49,12 +141,55 @@ export async function POST(req: Request) {
     if (error || !data) {
       return NextResponse.json(
         { error: "No FB integration found" },
+        { status: 404 },
+      );
+    }
+
+    if (!data.connected) {
+      return NextResponse.json(
+        { error: "Facebook integration is disconnected" },
         { status: 400 },
       );
     }
 
-    const token = data.access_token;
-    const adAccountId = data.customer_id;
+    let token = data.access_token;
+    const adAccountId = String(data.customer_id ?? "").trim();
+
+    if (typeof token === "object" && token !== null) {
+      token = (token as { access_token?: string }).access_token;
+    }
+
+    if (typeof token === "string") {
+      const trimmedToken = token.trim();
+      if (trimmedToken.startsWith("{")) {
+        try {
+          const parsedToken = JSON.parse(trimmedToken);
+          token = parsedToken.access_token;
+        } catch {
+          token = trimmedToken;
+        }
+      }
+    }
+
+    token = String(token ?? "")
+      .trim()
+      .replace(/^Bearer\s+/i, "")
+      .replace(/^["']+|["']+$/g, "");
+
+    if (
+      !token ||
+      token === "undefined" ||
+      token === "null" ||
+      token === "[object Object]"
+    ) {
+      return NextResponse.json(
+        {
+          error: "Stored Facebook access token is malformed",
+          reconnectRequired: true,
+        },
+        { status: 400 },
+      );
+    }
 
     if (!adAccountId) {
       return NextResponse.json(
@@ -63,82 +198,133 @@ export async function POST(req: Request) {
       );
     }
 
-    // 🔥 FETCH BOTH PERIODS
-    const currentRes = await fetch(
-      `https://graph.facebook.com/v18.0/${adAccountId}/campaigns?fields=name,status,insights.time_range(${JSON.stringify(timeRange)}){spend,clicks,impressions}`,
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      },
-    );
+    const accountId = adAccountId.startsWith("act_")
+      ? adAccountId
+      : `act_${adAccountId}`;
 
-    const prevRes = await fetch(
-      `https://graph.facebook.com/v18.0/${adAccountId}/campaigns?fields=name,status,insights.time_range(${JSON.stringify(prevRange)}){spend,clicks,impressions}`,
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      },
-    );
-
-    const currentData = await currentRes.json();
-    const prevData = await prevRes.json();
-
-    if (!currentRes.ok) {
-      console.error("FB API ERROR:", currentData);
-
-      return NextResponse.json(
-        { error: "Facebook API failed", details: currentData },
-        { status: 400 },
+    const fetchCampaigns = async (range: typeof timeRange) => {
+      const url = new URL(
+        `https://graph.facebook.com/v18.0/${accountId}/campaigns`,
       );
-    }
-
-    // 🧮 TOTALS
-    const getTotals = (data: any[]) => {
-      return data.reduce(
-        (acc, c) => {
-          acc.spend += Number(c.insights?.data?.[0]?.spend || 0);
-          acc.clicks += Number(c.insights?.data?.[0]?.clicks || 0);
-          acc.impressions += Number(c.insights?.data?.[0]?.impressions || 0);
-          return acc;
-        },
-        { spend: 0, clicks: 0, impressions: 0 },
+      url.searchParams.set(
+        "fields",
+        `id,name,status,insights.time_range(${JSON.stringify(
+          range,
+        )}){spend,clicks,impressions,actions,action_values}`,
       );
+      url.searchParams.set("limit", "500");
+
+      const response = await fetch(url, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(20_000),
+      });
+
+      const result = await response.json();
+      if (!response.ok || result.error) {
+        throw new Error(
+          result.error?.message ||
+            `Facebook API returned status ${response.status}`,
+        );
+      }
+
+      return (result.data ?? []) as FbCampaignRow[];
     };
 
-    const currentTotals = getTotals(currentData.data || []);
-    const prevTotals = getTotals(prevData.data || []);
+    const fetchDailyInsights = async (
+      range: typeof timeRange,
+    ): Promise<TimeSeriesPoint[]> => {
+      const url = new URL(
+        `https://graph.facebook.com/v18.0/${accountId}/insights`,
+      );
+      url.searchParams.set("time_range", JSON.stringify(range));
+      url.searchParams.set("time_increment", "1");
+      url.searchParams.set(
+        "fields",
+        "date_start,spend,clicks,impressions,actions,action_values",
+      );
+      url.searchParams.set("limit", "500");
 
-    // 📊 % CHANGE
-    const getChange = (curr: number, prev: number) => {
-      if (prev === 0) return 0;
-      return ((curr - prev) / prev) * 100;
+      const response = await fetch(url, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(20_000),
+      });
+
+      const result = await response.json();
+      if (!response.ok || result.error) {
+        return [];
+      }
+
+      const rows = (result.data ?? []) as FbInsightRow[];
+      return rows
+        .map((r) => ({
+          date: r.date_start ?? "",
+          spend: Number(r.spend || 0),
+          clicks: Number(r.clicks || 0),
+          impressions: Number(r.impressions || 0),
+          conversions: extractConversions(r.actions),
+          conversionValue: extractConversionValue(r.action_values),
+        }))
+        .filter((r) => r.date !== "")
+        .sort((a, b) => a.date.localeCompare(b.date));
     };
+
+    const [currentRows, prevRows, timeSeries] = await Promise.all([
+      fetchCampaigns(timeRange),
+      fetchCampaigns(prevRange),
+      fetchDailyInsights(timeRange),
+    ]);
+
+    const currentTotals = getTotals(currentRows);
+    const prevTotals = getTotals(prevRows);
 
     const changes = {
       spend: getChange(currentTotals.spend, prevTotals.spend),
       clicks: getChange(currentTotals.clicks, prevTotals.clicks),
       impressions: getChange(currentTotals.impressions, prevTotals.impressions),
+      conversions: getChange(currentTotals.conversions, prevTotals.conversions),
     };
 
-    // ✅ NORMALIZE CURRENT DATA
-    const campaigns =
-      currentData.data?.map((c: any) => ({
+    const campaigns = currentRows.map((c) => {
+      const insight = c.insights?.data?.[0];
+      return {
         id: c.id,
         name: c.name,
         status: c.status,
-        spend: Number(c.insights?.data?.[0]?.spend || 0),
-        clicks: Number(c.insights?.data?.[0]?.clicks || 0),
-        impressions: Number(c.insights?.data?.[0]?.impressions || 0),
-      })) || [];
+        platform: "facebook" as const,
+        spend: Number(insight?.spend || 0),
+        clicks: Number(insight?.clicks || 0),
+        impressions: Number(insight?.impressions || 0),
+        conversions: extractConversions(insight?.actions),
+        conversionValue: extractConversionValue(insight?.action_values),
+      };
+    });
 
-    return NextResponse.json({
+    const payload = {
       campaigns,
       changes,
+      totals: currentTotals,
+      prevTotals,
+      timeSeries,
+    };
+
+    await setCachedAdsPayload(userId, "facebook", rangeKey, payload);
+
+    return NextResponse.json({
+      ...payload,
+      cached: false,
+      syncedAt: new Date().toISOString(),
     });
   } catch (err) {
-    console.error("SERVER ERROR:", err);
-    return NextResponse.json({ error: "Server error" }, { status: 500 });
+    const message =
+      err instanceof Error ? err.message : "Unknown Facebook API error";
+
+    return NextResponse.json(
+      { error: "Facebook API failed", details: message },
+      { status: 502 },
+    );
   }
 }

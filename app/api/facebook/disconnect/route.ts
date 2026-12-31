@@ -1,23 +1,56 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { getAuthenticatedUserId } from "@/lib/auth";
+import { supabaseAdmin } from "@/lib/supabase-admin";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!,
-);
+export async function POST() {
+  try {
+    const userId = await getAuthenticatedUserId();
+    if (!userId) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
 
-export async function POST(req: Request) {
-  const { userId } = await req.json();
+    const { data, error } = await supabaseAdmin
+      .from("integrations")
+      .update({
+        connected: false,
+        access_token: null,
+        customer_id: null,
+        refresh_token: null,
+        expires_at: null,
+      })
+      .eq("user_id", userId)
+      .eq("provider", "facebook")
+      .select()
+      .single();
 
-  await supabase
-    .from("integrations")
-    .update({
-      connected: false,
-      // access_token: null,
-      // customer_id: null,
-    })
-    .eq("user_id", userId)
-    .eq("provider", "facebook");
+    if (error) {
+      console.error("FACEBOOK DISCONNECT ERROR:", error);
 
-  return NextResponse.json({ success: true });
+      return NextResponse.json(
+        {
+          error: "Failed to disconnect Facebook",
+          details: error.message,
+        },
+        { status: 500 },
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      integration: data,
+    });
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Unknown disconnect error";
+
+    console.error("FACEBOOK DISCONNECT ERROR:", message);
+
+    return NextResponse.json(
+      {
+        error: "Server error",
+        details: message,
+      },
+      { status: 500 },
+    );
+  }
 }

@@ -1,3 +1,5 @@
-export default function Reports() {
-  return <div>Reports Page</div>;
+import ReportsContent from "./ReportsContent";
+
+export default function ReportsPage() {
+  return <ReportsContent />;
 }

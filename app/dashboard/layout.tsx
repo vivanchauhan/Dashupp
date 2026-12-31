@@ -12,11 +12,9 @@ export default async function DashboardLayout({
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  // if (!user) {
-  //   redirect("/login");
-  // }
-  // return<div className="flex">{children}</div>;
-  // }
+  if (!user) {
+    redirect("/login");
+  }
   return (
     <div className="flex h-screen">
       <Sidebar />

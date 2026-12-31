@@ -1,4 +1,5 @@
 import { Metadata } from "next";
+import { Suspense } from "react";
 import IntegrationContent from "./IntegrationContent"; // Your client component
 
 export const metadata: Metadata = {
@@ -8,5 +9,9 @@ export const metadata: Metadata = {
 };
 
 export default function IntegrationsPage() {
-  return <IntegrationContent />;
+  return (
+    <Suspense fallback={<div className="p-6 text-sm text-gray-500">Loading integrations...</div>}>
+      <IntegrationContent />
+    </Suspense>
+  );
 }

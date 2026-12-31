@@ -12,11 +12,32 @@ export async function createServerSupabase() {
           return cookieStore.getAll();
         },
         setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value, options }) =>
-            cookieStore.set(name, value, options),
-          );
+          try {
+            cookiesToSet.forEach(({ name, value, options }) =>
+              cookieStore.set(name, value, options),
+            );
+          } catch {
+            // Called from a Server Component where setting cookies is not permitted.
+          }
         },
       },
     },
   );
+}
+
+/**
+ * Returns the authenticated user's ID from the server session cookies, or null.
+ */
+export async function getAuthenticatedUserId(): Promise<string | null> {
+  const supabase = await createServerSupabase();
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
+
+  if (error || !user) {
+    return null;
+  }
+
+  return user.id;
 }

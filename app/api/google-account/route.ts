@@ -1,10 +1,7 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!,
-);
+import { getAuthenticatedUserId } from "@/lib/auth";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { fetchAndStoreGoogleCustomer } from "@/lib/google-ads";
 
 type IntegrationUpdate = {
   user_id: string;
@@ -16,20 +13,36 @@ type IntegrationUpdate = {
 };
 
 export async function GET(req: Request) {
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || new URL(req.url).origin;
+
   try {
     const { searchParams } = new URL(req.url);
-
-    const code = searchParams.get("code");
-    const userId = searchParams.get("state"); // 🔥 IMPORTANT
-
-    if (!code || !userId) {
-      return NextResponse.json(
-        { error: "Missing code or userId" },
-        { status: 400 },
-      );
+    const oauthError = searchParams.get("error");
+    if (oauthError) {
+      const target = new URL("/dashboard/integrations", appUrl);
+      target.searchParams.set("error", `Google OAuth failed: ${oauthError}`);
+      return NextResponse.redirect(target);
     }
 
-    // 🔁 1. Exchange code → tokens
+    const code = searchParams.get("code");
+    const stateUserId = searchParams.get("state");
+
+    if (!code || !stateUserId) {
+      const target = new URL("/dashboard/integrations", appUrl);
+      target.searchParams.set("error", "Missing Google OAuth code or state.");
+      return NextResponse.redirect(target);
+    }
+
+    const sessionUserId = await getAuthenticatedUserId();
+    if (!sessionUserId || sessionUserId !== stateUserId) {
+      const target = new URL("/login", appUrl);
+      target.searchParams.set(
+        "error",
+        "Session mismatch during Google Ads connection. Please log in and try again.",
+      );
+      return NextResponse.redirect(target);
+    }
+
     const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
       method: "POST",
       headers: {
@@ -45,41 +58,32 @@ export async function GET(req: Request) {
     });
 
     const tokenData = await tokenRes.json();
-    console.log("GOOGLE TOKEN DATA:", tokenData);
 
-    // 🔍 Debug errors from Google
-    if (tokenData.error) {
+    if (tokenData.error || !tokenData.access_token) {
       console.error("GOOGLE TOKEN ERROR:", tokenData);
-    }
-
-    const accessToken = tokenData.access_token;
-    const refreshToken = tokenData.refresh_token;
-    const expiresIn = tokenData.expires_in;
-
-    if (!accessToken) {
       return NextResponse.json(
         { error: "No access token received" },
         { status: 400 },
       );
     }
 
-    // 💾 2. Save in DB (safe upsert)
     const updateData: IntegrationUpdate = {
-      user_id: userId,
+      user_id: sessionUserId,
       provider: "google",
       connected: true,
-      access_token: accessToken,
-      expires_at: Date.now() + expiresIn * 1000,
+      access_token: tokenData.access_token,
+      expires_at: Date.now() + tokenData.expires_in * 1000,
     };
 
-    // ✅ Only update refresh_token if Google sends it
-    if (refreshToken) {
-      updateData.refresh_token = refreshToken;
+    if (tokenData.refresh_token) {
+      updateData.refresh_token = tokenData.refresh_token;
     }
 
-    const { error } = await supabase.from("integrations").upsert(updateData, {
-      onConflict: "user_id,provider",
-    });
+    const { error } = await supabaseAdmin
+      .from("integrations")
+      .upsert(updateData, {
+        onConflict: "user_id,provider",
+      });
 
     if (error) {
       console.error("DB ERROR:", error);
@@ -89,22 +93,24 @@ export async function GET(req: Request) {
       );
     }
 
-    // After upsert succeeds
-    const customerRes = await fetch(
-      "http://localhost:3000/api/google-ads/customers",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId }),
-      },
-    );
-    const customerData = await customerRes.json();
-    console.log("Customer fetch:", customerData);
+    const customerResult = await fetchAndStoreGoogleCustomer(sessionUserId);
+    if (!customerResult.success) {
+      await supabaseAdmin
+        .from("integrations")
+        .update({ connected: false })
+        .eq("user_id", sessionUserId)
+        .eq("provider", "google");
 
-    // 🔁 3. Redirect back to dashboard
-    return NextResponse.redirect("http://localhost:3000/dashboard");
+      const target = new URL("/dashboard/integrations", appUrl);
+      target.searchParams.set("error", customerResult.error);
+      return NextResponse.redirect(target);
+    }
+
+    return NextResponse.redirect(new URL("/dashboard/integrations", appUrl));
   } catch (err) {
     console.error("GOOGLE AUTH ERROR:", err);
-    return NextResponse.json({ error: "Google auth failed" }, { status: 500 });
+    const target = new URL("/dashboard/integrations", appUrl);
+    target.searchParams.set("error", "Google Ads connection failed.");
+    return NextResponse.redirect(target);
   }
 }

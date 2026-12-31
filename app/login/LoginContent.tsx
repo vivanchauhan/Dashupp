@@ -14,12 +14,17 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const router = useRouter();
   const handleGoogleLogin = async () => {
-    await supabase.auth.signInWithOAuth({
+    const appUrl =
+      process.env.NEXT_PUBLIC_APP_URL || window.location.origin;
+    const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
-        redirectTo: "http://localhost:3000/dashboard",
+        redirectTo: `${appUrl}/auth/callback?next=/dashboard`,
       },
     });
+    if (error) {
+      alert(error.message);
+    }
   };
   const [mode, setMode] = useState<"login" | "signup">("login");
 
@@ -33,11 +38,10 @@ export default function Login() {
       password,
     });
 
-    if (error) alert(error.message);
-    else {
-      setTimeout(() => {
-        window.location.href = "/dashboard";
-      }, 500);
+    if (error) {
+      alert(error.message);
+    } else {
+      window.location.assign("/dashboard");
     }
   };
 
@@ -56,6 +60,12 @@ export default function Login() {
   };
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const urlError = params.get("error");
+    if (urlError) {
+      alert(urlError);
+    }
+
     const checkUser = async () => {
       const { data } = await supabase.auth.getUser();
       if (data.user) {
@@ -63,7 +73,7 @@ export default function Login() {
       }
     };
     checkUser();
-  }, []);
+  }, [router]);
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--background)] px-6 py-12">

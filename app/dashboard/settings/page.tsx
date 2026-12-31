@@ -1,3 +1,5 @@
-export default function Reports() {
-  return <div>Settings Page</div>;
+import SettingsContent from "./SettingsContent";
+
+export default function SettingsPage() {
+  return <SettingsContent />;
 }
