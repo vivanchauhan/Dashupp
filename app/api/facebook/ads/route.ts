@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getAuthenticatedUserId } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getCachedAdsPayload, setCachedAdsPayload } from "@/lib/metrics-cache";
+import { normalizeFacebookToken } from "@/lib/facebook-ads";
 import { MetricTotals, TimeSeriesPoint } from "@/types/campaign";
 
 type FbAction = {
@@ -152,29 +153,8 @@ export async function POST(req: Request) {
       );
     }
 
-    let token = data.access_token;
+    const token = normalizeFacebookToken(data.access_token);
     const adAccountId = String(data.customer_id ?? "").trim();
-
-    if (typeof token === "object" && token !== null) {
-      token = (token as { access_token?: string }).access_token;
-    }
-
-    if (typeof token === "string") {
-      const trimmedToken = token.trim();
-      if (trimmedToken.startsWith("{")) {
-        try {
-          const parsedToken = JSON.parse(trimmedToken);
-          token = parsedToken.access_token;
-        } catch {
-          token = trimmedToken;
-        }
-      }
-    }
-
-    token = String(token ?? "")
-      .trim()
-      .replace(/^Bearer\s+/i, "")
-      .replace(/^["']+|["']+$/g, "");
 
     if (
       !token ||

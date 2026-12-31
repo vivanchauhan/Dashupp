@@ -42,6 +42,7 @@ export async function POST(req: Request) {
       success_url: `${appUrl}/dashboard/billing?checkout=success`,
       cancel_url: `${appUrl}/dashboard/billing?checkout=cancelled`,
       client_reference_id: userId,
+      "metadata[plan]": plan,
     }),
   });
 

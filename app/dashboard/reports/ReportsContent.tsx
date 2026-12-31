@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import FilterBar from "@/components/FilterBar";
 import { supabase } from "@/lib/supabase";
 import { Campaign } from "@/types/campaign";
+import { formatMoney } from "@/lib/currency";
 
 function escapeCsvCell(value: string | number) {
   const str = String(value);
@@ -19,6 +20,7 @@ export default function ReportsContent() {
   const [search, setSearch] = useState("");
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [loading, setLoading] = useState(true);
+  const [currency, setCurrency] = useState("INR");
 
   useEffect(() => {
     let cancelled = false;
@@ -31,6 +33,20 @@ export default function ReportsContent() {
       if (!user) {
         if (!cancelled) setLoading(false);
         return;
+      }
+
+      const { data: settingsRow } = await supabase
+        .from("user_settings")
+        .select("currency")
+        .eq("user_id", user.id)
+        .single();
+
+      if (!cancelled) {
+        setCurrency(
+          settingsRow?.currency ||
+            localStorage.getItem("dashupp_currency") ||
+            "INR",
+        );
       }
 
       const { data: integrations } = await supabase
@@ -225,7 +241,7 @@ export default function ReportsContent() {
                     </td>
                     <td className="px-4 py-3">{c.status}</td>
                     <td className="px-4 py-3 text-right">
-                      ₹{c.spend.toFixed(2)}
+                      {formatMoney(c.spend, currency, 2)}
                     </td>
                     <td className="px-4 py-3 text-right">
                       {c.impressions.toLocaleString()}
@@ -234,7 +250,9 @@ export default function ReportsContent() {
                       {c.clicks.toLocaleString()}
                     </td>
                     <td className="px-4 py-3 text-right">{ctr.toFixed(2)}%</td>
-                    <td className="px-4 py-3 text-right">₹{cpc.toFixed(2)}</td>
+                    <td className="px-4 py-3 text-right">
+                      {formatMoney(cpc, currency, 2)}
+                    </td>
                     <td className="px-4 py-3 text-right">
                       {Math.round(c.conversions)}
                     </td>

@@ -17,6 +17,7 @@ import {
   DEFAULT_ALERT_RULES,
   evaluateDashboardAlerts,
 } from "@/lib/alerts";
+import { formatMoney, getCurrencySymbol } from "@/lib/currency";
 
 type AdsApiResponse = {
   campaigns?: Campaign[];
@@ -24,6 +25,8 @@ type AdsApiResponse = {
   totals?: MetricTotals;
   prevTotals?: MetricTotals;
   timeSeries?: TimeSeriesPoint[];
+  syncedAt?: string;
+  cached?: boolean;
   error?: string;
 };
 
@@ -48,6 +51,9 @@ export default function DashboardContent() {
 
   const [dateRange, setDateRange] = useState("7d");
   const [platform, setPlatform] = useState("facebook");
+  const [currency, setCurrency] = useState("INR");
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
   const totals = campaigns.reduce(
     (acc, campaign) => {
@@ -98,6 +104,20 @@ export default function DashboardContent() {
         .eq("user_id", user.id)
         .single();
 
+      const { data: settingsRow } = await supabase
+        .from("user_settings")
+        .select("currency")
+        .eq("user_id", user.id)
+        .single();
+
+      if (!cancelled) {
+        const chosenCurrency =
+          settingsRow?.currency ||
+          localStorage.getItem("dashupp_currency") ||
+          "INR";
+        setCurrency(chosenCurrency);
+      }
+
       if (ruleRow && !cancelled) {
         setAlertRules({
           monthlyBudget: Number(ruleRow.monthly_budget ?? 50000),
@@ -141,12 +161,13 @@ export default function DashboardContent() {
 
       if (!cancelled) setConnected(true);
 
+      const forceRefresh = refreshTick > 0;
       const responses = await Promise.all(
         targets.map(async ({ url }) => {
           const res = await fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ dateRange }),
+            body: JSON.stringify({ dateRange, forceRefresh }),
           });
           const json: AdsApiResponse = await res.json();
           return { ok: res.ok, json };
@@ -239,6 +260,15 @@ export default function DashboardContent() {
         });
       }
 
+      const latestSynced = responses
+        .map((r) => r.json.syncedAt)
+        .filter((s): s is string => Boolean(s))
+        .sort()
+        .pop();
+      if (latestSynced) {
+        setLastSyncedAt(latestSynced);
+      }
+
       setLoading(false);
     };
 
@@ -247,7 +277,7 @@ export default function DashboardContent() {
     return () => {
       cancelled = true;
     };
-  }, [dateRange, platform]);
+  }, [dateRange, platform, refreshTick]);
 
   const heading =
     platform === "facebook"
@@ -265,12 +295,29 @@ export default function DashboardContent() {
 
   return (
     <div className="p-6">
-      <FilterBar
-        dateRange={dateRange}
-        setDateRange={setDateRange}
-        platform={platform}
-        setPlatform={setPlatform}
-      />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <FilterBar
+          dateRange={dateRange}
+          setDateRange={setDateRange}
+          platform={platform}
+          setPlatform={setPlatform}
+        />
+
+        <div className="flex items-center gap-3 mb-6">
+          {lastSyncedAt && (
+            <span className="text-xs text-gray-400">
+              Synced {new Date(lastSyncedAt).toLocaleTimeString()}
+            </span>
+          )}
+          <button
+            onClick={() => setRefreshTick((n) => n + 1)}
+            disabled={loading}
+            className="px-3 py-2 rounded-lg border border-[var(--border)] text-sm hover:bg-[var(--muted)] disabled:opacity-50"
+          >
+            {loading ? "Syncing..." : "Refresh"}
+          </button>
+        </div>
+      </div>
 
       {loading ? (
         <p className="text-gray-500 mt-6">Fetching campaigns...</p>
@@ -315,7 +362,9 @@ export default function DashboardContent() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
             <KPICard
               title="Total Spend"
-              value={totals.spend > 0 ? `₹${totals.spend.toFixed(2)}` : "—"}
+              value={
+                totals.spend > 0 ? formatMoney(totals.spend, currency, 2) : "—"
+              }
               change={changes?.spend}
             />
 
@@ -331,7 +380,10 @@ export default function DashboardContent() {
               change={changes?.impressions}
             />
 
-            <KPICard title="CPC" value={cpc > 0 ? `₹${cpc.toFixed(2)}` : "—"} />
+            <KPICard
+              title="CPC"
+              value={cpc > 0 ? formatMoney(cpc, currency, 2) : "—"}
+            />
 
             <KPICard
               title="Conversions"
@@ -343,7 +395,10 @@ export default function DashboardContent() {
               change={changes?.conversions}
             />
 
-            <KPICard title="CPA" value={cpa > 0 ? `₹${cpa.toFixed(2)}` : "—"} />
+            <KPICard
+              title="CPA"
+              value={cpa > 0 ? formatMoney(cpa, currency, 2) : "—"}
+            />
 
             <KPICard
               title="ROAS"
@@ -396,7 +451,8 @@ export default function DashboardContent() {
                       <div>
                         <p className="text-gray-500">Spend</p>
                         <p className="font-medium">
-                          ₹{c.spend.toLocaleString()}
+                          {getCurrencySymbol(currency)}
+                          {c.spend.toLocaleString()}
                         </p>
                       </div>
 
@@ -455,7 +511,7 @@ export default function DashboardContent() {
                 </button>
               ))}
             </div>
-            <SpendChart data={timeSeries} metric={metric} />
+            <SpendChart data={timeSeries} metric={metric} currency={currency} />
           </div>
         </>
       )}

@@ -4,18 +4,55 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
+type FacebookAdAccount = {
+  id: string;
+  name: string;
+};
+
 export default function IntegrationContent() {
   const [googleConnected, setGoogleConnected] = useState(false);
   const [facebookConnected, setFacebookConnected] = useState(false);
   const [googleCustomers, setGoogleCustomers] = useState<string[]>([]);
   const [selectedGoogleCustomer, setSelectedGoogleCustomer] = useState("");
   const [savingCustomer, setSavingCustomer] = useState(false);
+
+  const [fbAccounts, setFbAccounts] = useState<FacebookAdAccount[]>([]);
+  const [selectedFbAccount, setSelectedFbAccount] = useState("");
+  const [savingFbAccount, setSavingFbAccount] = useState(false);
+
   const searchParams = useSearchParams();
   const urlError = searchParams.get("error");
+  const fbFallback = searchParams.get("fb_fallback");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const displayedError = errorMsg ?? urlError;
 
-  // HANDLE FACEBOOK OAUTH AFTER REDIRECT
+  // Fallback: handle Supabase Facebook OAuth if FACEBOOK_APP_ID is not configured
+  useEffect(() => {
+    if (!fbFallback) return;
+
+    const runFallbackOAuth = async () => {
+      localStorage.setItem("fb_connecting", "true");
+      const appUrl =
+        process.env.NEXT_PUBLIC_APP_URL || window.location.origin;
+
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "facebook",
+        options: {
+          redirectTo: `${appUrl}/auth/callback?next=/dashboard/integrations`,
+          scopes: "ads_read ads_management",
+        },
+      });
+
+      if (error) {
+        setErrorMsg(error.message);
+        localStorage.removeItem("fb_connecting");
+      }
+    };
+
+    runFallbackOAuth();
+  }, [fbFallback]);
+
+  // HANDLE SUPABASE FACEBOOK OAUTH AFTER FALLBACK REDIRECT
   useEffect(() => {
     const handleFacebookOAuth = async () => {
       const isConnecting = localStorage.getItem("fb_connecting");
@@ -25,18 +62,13 @@ export default function IntegrationContent() {
         await supabase.auth.getSession();
 
       if (sessionError) {
-        console.error("FACEBOOK SESSION ERROR:", sessionError);
+        setErrorMsg(sessionError.message);
         localStorage.removeItem("fb_connecting");
         return;
       }
 
       const user = sessionData.session?.user;
       const token = sessionData.session?.provider_token;
-
-      console.log("FACEBOOK OAUTH CHECK:", {
-        hasUser: !!user,
-        hasToken: !!token,
-      });
 
       if (!user || !token) {
         setErrorMsg(
@@ -48,12 +80,8 @@ export default function IntegrationContent() {
 
       const res = await fetch("/api/facebook", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          token,
-        }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
       });
 
       const result = await res.json();
@@ -68,8 +96,6 @@ export default function IntegrationContent() {
 
       setFacebookConnected(true);
       localStorage.removeItem("fb_connecting");
-
-      console.log("FACEBOOK CONNECTED:", result);
     };
 
     handleFacebookOAuth();
@@ -80,7 +106,6 @@ export default function IntegrationContent() {
     const checkConnections = async () => {
       const { data: userData } = await supabase.auth.getUser();
       const user = userData.user;
-
       if (!user) return;
 
       const { data, error } = await supabase
@@ -119,6 +144,22 @@ export default function IntegrationContent() {
     loadGoogleCustomers();
   }, [googleConnected]);
 
+  // LOAD FACEBOOK AD ACCOUNTS WHEN CONNECTED
+  useEffect(() => {
+    if (!facebookConnected) return;
+
+    const loadFbAccounts = async () => {
+      const res = await fetch("/api/facebook/accounts");
+      if (!res.ok) return;
+
+      const data = await res.json();
+      setFbAccounts(data.accounts ?? []);
+      setSelectedFbAccount(data.selectedAccountId ?? "");
+    };
+
+    loadFbAccounts();
+  }, [facebookConnected]);
+
   const handleSelectGoogleCustomer = async (customerId: string) => {
     setSelectedGoogleCustomer(customerId);
     setSavingCustomer(true);
@@ -126,9 +167,7 @@ export default function IntegrationContent() {
     try {
       await fetch("/api/google-ads/customers", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ customerId }),
       });
     } finally {
@@ -136,11 +175,25 @@ export default function IntegrationContent() {
     }
   };
 
+  const handleSelectFbAccount = async (adAccountId: string) => {
+    setSelectedFbAccount(adAccountId);
+    setSavingFbAccount(true);
+
+    try {
+      await fetch("/api/facebook/accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ adAccountId }),
+      });
+    } finally {
+      setSavingFbAccount(false);
+    }
+  };
+
   // CONNECT GOOGLE
   const connectGoogle = async () => {
     const { data } = await supabase.auth.getUser();
     const user = data.user;
-
     if (!user) return;
 
     const authUrl =
@@ -156,25 +209,10 @@ export default function IntegrationContent() {
     window.open(authUrl, "_self");
   };
 
-  // CONNECT FACEBOOK
-  const connectFacebook = async () => {
+  // CONNECT FACEBOOK (uses standalone OAuth route so Dashupp login is never replaced)
+  const connectFacebook = () => {
     setErrorMsg(null);
-    localStorage.setItem("fb_connecting", "true");
-    const appUrl =
-      process.env.NEXT_PUBLIC_APP_URL || window.location.origin;
-
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "facebook",
-      options: {
-        redirectTo: `${appUrl}/auth/callback?next=/dashboard/integrations`,
-        scopes: "ads_read ads_management",
-      },
-    });
-
-    if (error) {
-      setErrorMsg(error.message);
-      localStorage.removeItem("fb_connecting");
-    }
+    window.location.assign("/api/facebook/oauth");
   };
 
   const disconnectGoogle = async () => {
@@ -196,6 +234,8 @@ export default function IntegrationContent() {
 
     if (res.ok) {
       setFacebookConnected(false);
+      setFbAccounts([]);
+      setSelectedFbAccount("");
     }
   };
 
@@ -209,7 +249,7 @@ export default function IntegrationContent() {
         </div>
       )}
 
-      <div className="flex flex-wrap items-start gap-4">
+      <div className="flex flex-wrap items-start gap-6">
         <div className="flex flex-col gap-3">
           {googleConnected ? (
             <button
@@ -252,21 +292,47 @@ export default function IntegrationContent() {
           )}
         </div>
 
-        {facebookConnected ? (
-          <button
-            className="rounded-lg border border-[var(--border)] p-3 hover:bg-[var(--muted)]"
-            onClick={disconnectFacebook}
-          >
-            Disconnect Facebook
-          </button>
-        ) : (
-          <button
-            className="rounded-lg border border-[var(--border)] p-3 hover:bg-[var(--muted)]"
-            onClick={connectFacebook}
-          >
-            Connect Facebook
-          </button>
-        )}
+        <div className="flex flex-col gap-3">
+          {facebookConnected ? (
+            <button
+              className="rounded-lg border border-[var(--border)] p-3 hover:bg-[var(--muted)]"
+              onClick={disconnectFacebook}
+            >
+              Disconnect Facebook
+            </button>
+          ) : (
+            <button
+              className="rounded-lg border border-[var(--border)] p-3 hover:bg-[var(--muted)]"
+              onClick={connectFacebook}
+            >
+              Connect Facebook
+            </button>
+          )}
+
+          {facebookConnected && fbAccounts.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="fb-account-select"
+                className="text-xs text-gray-400"
+              >
+                Meta Ad Account
+              </label>
+              <select
+                id="fb-account-select"
+                value={selectedFbAccount}
+                disabled={savingFbAccount}
+                onChange={(e) => handleSelectFbAccount(e.target.value)}
+                className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm"
+              >
+                {fbAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

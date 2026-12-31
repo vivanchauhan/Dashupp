@@ -9,10 +9,12 @@ import {
   ResponsiveContainer,
 } from "recharts";
 import { TimeSeriesPoint } from "@/types/campaign";
+import { formatMoney } from "@/lib/currency";
 
 type Props = {
   data: TimeSeriesPoint[];
   metric: string;
+  currency?: string;
 };
 
 function formatDateLabel(isoDate: string) {
@@ -21,7 +23,7 @@ function formatDateLabel(isoDate: string) {
   return `${parts[1]}/${parts[2]}`;
 }
 
-export default function SpendChart({ data, metric }: Props) {
+export default function SpendChart({ data, metric, currency = "INR" }: Props) {
   const chartData = data.map((point) => {
     const ctr =
       point.impressions > 0 ? (point.clicks / point.impressions) * 100 : 0;
@@ -43,7 +45,9 @@ export default function SpendChart({ data, metric }: Props) {
   const formatTooltipValue = (rawValue: number | string | undefined) => {
     const value = Number(rawValue ?? 0);
     if (metric === "ctr") return `${value.toFixed(2)}%`;
-    if (metric === "cpc" || metric === "spend") return `₹${value.toFixed(2)}`;
+    if (metric === "cpc" || metric === "spend") {
+      return formatMoney(value, currency, 2);
+    }
     if (metric === "roas") return `${value.toFixed(2)}x`;
     return value.toLocaleString();
   };

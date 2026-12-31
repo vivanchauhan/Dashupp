@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { decryptToken, encryptToken } from "@/lib/crypto";
 
 type GoogleTokenResult =
   | { success: true; accessToken: string; customerId: string | null }
@@ -69,7 +70,7 @@ export async function getValidGoogleIntegration(
   if (!isExpired && data.access_token) {
     return {
       success: true,
-      accessToken: data.access_token,
+      accessToken: decryptToken(data.access_token),
       customerId: data.customer_id ?? null,
     };
   }
@@ -78,7 +79,7 @@ export async function getValidGoogleIntegration(
     if (data.access_token) {
       return {
         success: true,
-        accessToken: data.access_token,
+        accessToken: decryptToken(data.access_token),
         customerId: data.customer_id ?? null,
       };
     }
@@ -99,7 +100,7 @@ export async function getValidGoogleIntegration(
     body: new URLSearchParams({
       client_id: process.env.GOOGLE_CLIENT_ID!,
       client_secret: process.env.GOOGLE_CLIENT_SECRET!,
-      refresh_token: data.refresh_token,
+      refresh_token: decryptToken(data.refresh_token),
       grant_type: "refresh_token",
     }),
   });
@@ -121,7 +122,7 @@ export async function getValidGoogleIntegration(
   await supabaseAdmin
     .from("integrations")
     .update({
-      access_token: refreshData.access_token,
+      access_token: encryptToken(refreshData.access_token),
       expires_at: newExpiresAt,
     })
     .eq("user_id", userId)

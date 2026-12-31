@@ -3,18 +3,23 @@ import { useTheme } from "next-themes";
 import { Sun, Moon } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import type { User } from "@supabase/supabase-js";
 import Link from "next/link";
 
+const emptySubscribe = () => () => {};
+
 export default function Navbar() {
-  const { resolvedTheme, setTheme } = useTheme(); // ✅ FIXED
+  const { resolvedTheme, setTheme } = useTheme();
   const router = useRouter();
-  const [user, setUser] = useState<any>(null);
-  const [mounted, setMounted] = useState(false); // ✅ IMPORTANT
+  const [user, setUser] = useState<User | null>(null);
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
 
   useEffect(() => {
-    setMounted(true);
-
     const getUser = async () => {
       const { data } = await supabase.auth.getUser();
       setUser(data.user);

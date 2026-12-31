@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUserId } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { encryptToken } from "@/lib/crypto";
 import { fetchAndStoreGoogleCustomer } from "@/lib/google-ads";
 
 type IntegrationUpdate = {
@@ -71,12 +72,12 @@ export async function GET(req: Request) {
       user_id: sessionUserId,
       provider: "google",
       connected: true,
-      access_token: tokenData.access_token,
+      access_token: encryptToken(tokenData.access_token),
       expires_at: Date.now() + tokenData.expires_in * 1000,
     };
 
     if (tokenData.refresh_token) {
-      updateData.refresh_token = tokenData.refresh_token;
+      updateData.refresh_token = encryptToken(tokenData.refresh_token);
     }
 
     const { error } = await supabaseAdmin

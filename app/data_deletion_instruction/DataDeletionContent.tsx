@@ -1,7 +1,6 @@
 "use client";
 import Hero from "@/components/Hero";
 import { motion } from "framer-motion";
-import { useTheme } from "next-themes";
 
 export default function TermsContent() {
   return (
@@ -42,8 +41,8 @@ export default function TermsContent() {
               </p>
               <ul className="list-disc ml-6 mb-4 text-gray-400 text-sm">
                 <li>Navigate to your Facebook Settings & Privacy Settings.</li>
-                <li>Select "Business Integrations" from the sidebar.</li>
-                <li>Locate Dashupp and click "Remove".</li>
+                <li>Select &quot;Business Integrations&quot; from the sidebar.</li>
+                <li>Locate Dashupp and click &quot;Remove&quot;.</li>
                 <li>
                   Once the integration is removed, Dashupp will no longer have
                   access to your data.
